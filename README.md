@@ -1,6 +1,6 @@
 # docs-4-agent
 
-An offline desktop app built with Rust and pure [GPUI](https://gpui.rs) that merges ordered project docs and text files into a single `.docx`, `.md`, or `.xml` bundle—ready for external LLMs, AI agents, Google Docs, and NotebookLM.
+An offline desktop app and headless CLI built with Rust and pure [GPUI](https://gpui.rs) that merges ordered project docs and text files into a single `.docx`, `.md`, or `.xml` bundle—ready for external LLMs, AI agents, Google Docs, and NotebookLM.
 
 ## Why
 
@@ -72,6 +72,16 @@ Flags for `export` / `--headless`: `-f, --formats <csv>` (`docx,md,xml`), `-o, -
 | Export bundle | `Ctrl+E` | `Cmd+E` |
 | Quit | `Ctrl+Q` | `Cmd+Q` |
 
+## Platform Support
+
+> **Note:** The author has only tested this project on **Windows**. **macOS** and **Linux** builds have not been tested yet.
+
+| Platform | Tested | Notes |
+| ----- | :---: | ----- |
+| **Windows** | ✅ | Tested by the author (MSVC toolchain + Windows SDK). |
+| **macOS** | ❌ | Not tested yet (must be built on macOS with Xcode Command Line Tools). |
+| **Linux** | ❌ | Not tested yet (requires GPUI system dev libraries). |
+
 ## Build & Run
 
 ### Interactive TUI Build Manager
@@ -101,3 +111,12 @@ cargo test
 * **Windows:** Requires the MSVC toolchain and Windows SDK (`fxc.exe`). Embeds `icon.svg` as the `.exe` icon and runs without a console window.
 * **Linux:** Requires GPUI's system dev libraries (X11/Wayland, `libxkbcommon`, `fontconfig`, `freetype`, Vulkan). `build.py` packages the binary with a `.desktop` entry, `icon.svg`, and `install.sh` under `dist/linux/` (and can optionally invoke WSL Cargo on Windows).
 * **macOS:** GPUI compiles Metal shaders via Apple's `xcrun`, so macOS binaries must be built on macOS with Xcode Command Line Tools installed. `build.py` packages `dist/macos-<arch>/docs-4-agent.app` with an `.icns` icon generated from `icon.svg`.
+
+## AI Notice
+
+This project was vibe-coded with AI assistance, with human review of the end result and manual code inspections.
+
+Models used:
+* Gemini 4 Neon
+* Claude Sonnet 5.5
+* Gemini 4 Hydrogen
