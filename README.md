@@ -43,6 +43,26 @@ Each project stores its bundle configuration in a `docmerge.json` file at the pr
 
 Dropping a `docmerge.json` onto the window loads it and sets its folder as the project root. Dropping files or folders onto an empty window initializes a project automatically.
 
+## CLI Usage
+
+Running `docs-4-agent` with no arguments launches the GUI. Passing arguments runs headlessly without initializing a window:
+
+```sh
+# Initialize docmerge.json and add files or folders
+docs-4-agent init . README.md docs/
+docs-4-agent add CHANGELOG.md --project ./my-project
+docs-4-agent list ./my-project
+
+# Export using docmerge.json (or pass a direct path to docmerge.json)
+docs-4-agent export ./my-project
+docs-4-agent --headless ./my-project/docmerge.json -f md,xml -o ./out -n agent-pack
+
+# In-memory export overrides (do not modify docmerge.json)
+docs-4-agent export . --no-index --keep-images -q
+```
+
+Flags for `export` / `--headless`: `-f, --formats <csv>` (`docx,md,xml`), `-o, --out <dir>`, `-n, --name <name>`, `--no-index` / `--file-index`, `--keep-images` / `--strip-images`, `-q, --quiet`, `-h, --help`, `-V, --version`.
+
 ## Keyboard Shortcuts
 
 | Action | Windows / Linux | macOS |

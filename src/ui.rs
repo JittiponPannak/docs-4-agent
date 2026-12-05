@@ -8,8 +8,9 @@ use gpui::{
     ImageFormat, IntoElement, PathPromptOptions, Render, SharedString, Stateful, Window,
 };
 
-use crate::manifest::{self, ExportFormat, Manifest, MANIFEST_FILENAME};
-use crate::merger::{self, FileRowInfo};
+use docs_4_agent::export::run_export;
+use docs_4_agent::manifest::{self, ExportFormat, Manifest, MANIFEST_FILENAME};
+use docs_4_agent::merger::{self, FileRowInfo};
 use crate::{AddFiles, ExportBundle, OpenProject};
 
 const BG: u32 = 0x1b1d26;
@@ -64,14 +65,6 @@ impl StatusKind {
             StatusKind::Error => RED,
         }
     }
-}
-
-struct ExportOutcome {
-    written: Vec<PathBuf>,
-    files: usize,
-    words: usize,
-    tokens: usize,
-    warnings: Vec<String>,
 }
 
 pub struct AppView {
@@ -639,39 +632,6 @@ impl AppView {
                     .child(project),
             )
     }
-}
-
-fn run_export(root: &std::path::Path, manifest: &Manifest) -> Result<ExportOutcome, String> {
-    let bundle = merger::load_bundle(root, manifest);
-    if bundle.documents.is_empty() {
-        return Err("none of the listed files could be read".to_string());
-    }
-    let out_dir = manifest.resolve_output_dir(root);
-    let mut written = Vec::new();
-    for format in &manifest.formats {
-        let path = out_dir.join(format!("{}.{}", manifest.bundle_name, format.extension()));
-        let res = match format {
-            ExportFormat::Docx => crate::export_docx::export_docx(&bundle, &path),
-            ExportFormat::Md => crate::export_text::export_markdown(&bundle, &path),
-            ExportFormat::Xml => crate::export_text::export_xml(&bundle, &path),
-        };
-        res.map_err(|e| format!("{}: {e:#}", format.label()))?;
-        written.push(path);
-    }
-    let mut warnings = Vec::new();
-    if !bundle.missing_files.is_empty() {
-        warnings.push(format!("missing: {}", bundle.missing_files.join(", ")));
-    }
-    for (file, why) in &bundle.unreadable_files {
-        warnings.push(format!("unreadable {file} ({why})"));
-    }
-    Ok(ExportOutcome {
-        written,
-        files: bundle.documents.len(),
-        words: bundle.total_words,
-        tokens: bundle.approx_tokens,
-        warnings,
-    })
 }
 
 impl Render for AppView {
