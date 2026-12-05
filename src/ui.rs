@@ -99,6 +99,22 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: boo
         .child(label.into())
 }
 
+fn option_pill(id: &'static str, label: &'static str, active: bool) -> Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px_3()
+        .py_1()
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(if active { GREEN } else { BORDER }))
+        .bg(rgb(if active { 0x1f3a2c } else { PANEL }))
+        .text_color(rgb(if active { GREEN } else { MUTED }))
+        .text_xs()
+        .cursor_pointer()
+        .hover(|s| s.border_color(rgb(GREEN)))
+        .child(if active { format!("✓ {label}") } else { label.to_string() })
+}
+
 fn small_button(id: impl Into<ElementId>, label: &'static str, danger: bool) -> Stateful<gpui::Div> {
     div()
         .id(id)
@@ -311,6 +327,18 @@ impl AppView {
         cx.notify();
     }
 
+    fn toggle_include_file_index(&mut self, cx: &mut Context<Self>) {
+        self.manifest.include_file_index = !self.manifest.include_file_index;
+        self.save_manifest();
+        cx.notify();
+    }
+
+    fn toggle_strip_html_images(&mut self, cx: &mut Context<Self>) {
+        self.manifest.strip_html_images = !self.manifest.strip_html_images;
+        self.save_manifest();
+        cx.notify();
+    }
+
     // ---- export -------------------------------------------------------------------------
 
     fn export(&mut self, cx: &mut Context<Self>) {
@@ -414,6 +442,15 @@ impl AppView {
             )
             .child(div().w(px(1.)).h(px(20.)).bg(rgb(BORDER)))
             .child(pills)
+            .child(div().w(px(1.)).h(px(20.)).bg(rgb(BORDER)))
+            .child(
+                option_pill("opt-file-index", "File Index", self.manifest.include_file_index)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_include_file_index(cx))),
+            )
+            .child(
+                option_pill("opt-strip-images", "Strip Images", self.manifest.strip_html_images)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_strip_html_images(cx))),
+            )
             .child(
                 button("output-folder", "Output Folder", false)
                     .on_click(cx.listener(|this, _, _, cx| this.choose_output_folder(cx))),

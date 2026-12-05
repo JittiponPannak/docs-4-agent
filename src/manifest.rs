@@ -62,6 +62,10 @@ fn default_formats() -> Vec<ExportFormat> {
     ExportFormat::ALL.to_vec()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
     pub bundle_name: String,
@@ -71,6 +75,10 @@ pub struct Manifest {
     pub formats: Vec<ExportFormat>,
     #[serde(default)]
     pub files: Vec<String>,
+    #[serde(default = "default_true")]
+    pub include_file_index: bool,
+    #[serde(default = "default_true")]
+    pub strip_html_images: bool,
 }
 
 impl Default for Manifest {
@@ -80,6 +88,8 @@ impl Default for Manifest {
             output_dir: default_output_dir(),
             formats: default_formats(),
             files: Vec::new(),
+            include_file_index: true,
+            strip_html_images: true,
         }
     }
 }
@@ -379,6 +389,28 @@ mod tests {
         assert_eq!(loaded.formats, vec![ExportFormat::Docx, ExportFormat::Md]);
         let json = fs::read_to_string(dir.path().join(MANIFEST_FILENAME)).unwrap();
         assert!(json.contains("\"docx\""));
+    }
+
+    #[test]
+    fn legacy_manifest_defaults_new_flags_to_true() {
+        let m: Manifest = serde_json::from_str(r#"{"bundle_name":"x","files":["a.md"]}"#).unwrap();
+        assert!(m.include_file_index);
+        assert!(m.strip_html_images);
+    }
+
+    #[test]
+    fn new_flags_round_trip_false() {
+        let dir = tempdir().unwrap();
+        let mut m = Manifest::new_for_dir(dir.path());
+        m.include_file_index = false;
+        m.save(dir.path()).unwrap();
+        let loaded = Manifest::load(&dir.path().join(MANIFEST_FILENAME)).unwrap();
+        assert!(!loaded.include_file_index);
+        assert!(loaded.strip_html_images);
+        m.strip_html_images = false;
+        m.save(dir.path()).unwrap();
+        let loaded = Manifest::load(&dir.path().join(MANIFEST_FILENAME)).unwrap();
+        assert!(!loaded.include_file_index && !loaded.strip_html_images);
     }
 
     #[test]

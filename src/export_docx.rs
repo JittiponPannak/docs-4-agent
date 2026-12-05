@@ -10,7 +10,7 @@ use docx_rs::{
 };
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-use crate::merger::{is_markdown_ext, LoadedBundle};
+use crate::merger::{clean_markdown_images, is_markdown_ext, LoadedBundle};
 
 const MONO: &str = "Consolas";
 const CODE_SHADE: &str = "F3F4F6";
@@ -332,6 +332,20 @@ pub fn build_docx(bundle: &LoadedBundle) -> Docx {
             .style("Title")
             .add_run(Run::new().add_text(&bundle.bundle_name)),
     );
+    if bundle.include_file_index && !bundle.documents.is_empty() {
+        docx = docx.add_paragraph(
+            Paragraph::new()
+                .style("Heading1")
+                .add_run(Run::new().add_text(format!("Bundled Files ({})", bundle.documents.len()))),
+        );
+        for doc in &bundle.documents {
+            docx = docx.add_paragraph(
+                Paragraph::new()
+                    .indent(Some(INDENT_STEP), None, None, None)
+                    .add_run(Run::new().add_text(format!("{}. {}", doc.index, doc.relative_path))),
+            );
+        }
+    }
     for doc in &bundle.documents {
         docx = docx.add_paragraph(
             Paragraph::new()
@@ -339,7 +353,11 @@ pub fn build_docx(bundle: &LoadedBundle) -> Docx {
                 .add_run(Run::new().add_text(format!("File: {}", doc.relative_path))),
         );
         let paragraphs = if is_markdown_ext(&doc.extension) {
-            markdown_paragraphs(&doc.content)
+            if bundle.strip_html_images {
+                markdown_paragraphs(&clean_markdown_images(&doc.content))
+            } else {
+                markdown_paragraphs(&doc.content)
+            }
         } else {
             plain_text_paragraphs(&doc.content)
         };
@@ -424,6 +442,33 @@ mod tests {
         ] {
             assert!(json.contains(needle), "missing {needle}");
         }
+    }
+
+    #[test]
+    fn docx_file_index_toggle() {
+        let mut b = sample();
+        let json = docx_rs::read_docx(&render_docx_bytes(&b).unwrap()).unwrap().json();
+        assert!(json.contains("Bundled Files (2)"));
+        assert!(json.contains("1. README.md"));
+        assert!(json.contains("2. cfg/schema.xml"));
+        b.include_file_index = false;
+        let json = docx_rs::read_docx(&render_docx_bytes(&b).unwrap()).unwrap().json();
+        assert!(!json.contains("Bundled Files"));
+    }
+
+    #[test]
+    fn docx_strips_html_images_when_enabled() {
+        let mut b = LoadedBundle {
+            bundle_name: "b".into(),
+            documents: vec![doc(1, "R.md", "md", "# <img src=\"a.png\" /> KaizerVibe\n")],
+            ..Default::default()
+        };
+        let json = docx_rs::read_docx(&render_docx_bytes(&b).unwrap()).unwrap().json();
+        assert!(json.contains("KaizerVibe"));
+        assert!(!json.contains("a.png"));
+        b.strip_html_images = false;
+        let json = docx_rs::read_docx(&render_docx_bytes(&b).unwrap()).unwrap().json();
+        assert!(json.contains("a.png"));
     }
 
     #[test]

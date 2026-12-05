@@ -8,29 +8,7 @@ use anyhow::{Context, Result};
 use quick_xml::events::{BytesCData, BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::Writer;
 
-use crate::merger::{is_markdown_ext, LoadedBundle};
-
-/// Returns `Some((fence_char, fence_len))` if the line opens/closes a fenced code block.
-fn fence_of(line: &str) -> Option<(char, usize)> {
-    let indent = line.len() - line.trim_start_matches(' ').len();
-    if indent > 3 {
-        return None;
-    }
-    let rest = &line[indent..];
-    let ch = rest.chars().next()?;
-    if ch != '`' && ch != '~' {
-        return None;
-    }
-    let len = rest.chars().take_while(|c| *c == ch).count();
-    if len < 3 {
-        return None;
-    }
-    // Backtick fences cannot have backticks in the info string.
-    if ch == '`' && rest[len..].contains('`') {
-        return None;
-    }
-    Some((ch, len))
-}
+use crate::merger::{clean_markdown_images, fence_of, is_markdown_ext, LoadedBundle};
 
 /// Returns the shifted heading line if `line` is an ATX heading.
 fn shift_atx_heading(line: &str) -> Option<String> {
@@ -108,14 +86,26 @@ fn longest_backtick_run(s: &str) -> usize {
 
 pub fn render_merged_markdown(bundle: &LoadedBundle) -> String {
     let mut out = String::new();
+    if bundle.include_file_index && !bundle.documents.is_empty() {
+        out.push_str(&format!("# Bundled Files ({})\n\n", bundle.documents.len()));
+        for doc in &bundle.documents {
+            out.push_str(&format!("{}. `{}`\n", doc.index, doc.relative_path));
+        }
+        out.push_str("\n---\n\n");
+    }
     for (i, doc) in bundle.documents.iter().enumerate() {
         if i > 0 {
             out.push('\n');
         }
         out.push_str(&format!("# File: {}\n\n", doc.relative_path));
         if is_markdown_ext(&doc.extension) {
-            out.push_str(&shift_markdown_headings(&doc.content));
-            if !doc.content.ends_with('\n') {
+            let body = if bundle.strip_html_images {
+                shift_markdown_headings(&clean_markdown_images(&doc.content))
+            } else {
+                shift_markdown_headings(&doc.content)
+            };
+            out.push_str(&body);
+            if !body.ends_with('\n') {
                 out.push('\n');
             }
         } else {
@@ -170,7 +160,24 @@ pub fn render_agent_xml(bundle: &LoadedBundle) -> Result<String> {
 
     let mut root = BytesStart::new("documents");
     root.push_attribute(("bundle", bundle.bundle_name.as_str()));
+    let count = bundle.documents.len().to_string();
+    root.push_attribute(("count", count.as_str()));
     w.write_event(Event::Start(root))?;
+
+    if bundle.include_file_index {
+        w.write_event(Event::Text(BytesText::new("\n  ")))?;
+        w.write_event(Event::Start(BytesStart::new("manifest")))?;
+        for doc in &bundle.documents {
+            w.write_event(Event::Text(BytesText::new("\n    ")))?;
+            let mut entry = BytesStart::new("entry");
+            let index = doc.index.to_string();
+            entry.push_attribute(("index", index.as_str()));
+            entry.push_attribute(("path", doc.relative_path.as_str()));
+            w.write_event(Event::Empty(entry))?;
+        }
+        w.write_event(Event::Text(BytesText::new("\n  ")))?;
+        w.write_event(Event::End(BytesEnd::new("manifest")))?;
+    }
 
     for doc in &bundle.documents {
         w.write_event(Event::Text(BytesText::new("\n  ")))?;
@@ -251,8 +258,52 @@ mod tests {
             doc(2, "cfg/a.xml", "xml", "<a>```</a>\n"),
         ]);
         let md = render_merged_markdown(&b);
-        assert!(md.starts_with("# File: README.md\n\n## Hello\nworld\n"));
+        assert!(md.starts_with(
+            "# Bundled Files (2)\n\n1. `README.md`\n2. `cfg/a.xml`\n\n---\n\n# File: README.md\n\n## Hello\nworld\n"
+        ));
         assert!(md.contains("# File: cfg/a.xml\n\n````xml\n<a>```</a>\n````\n"));
+    }
+
+    #[test]
+    fn merged_markdown_without_index() {
+        let mut b = bundle(vec![doc(1, "README.md", "md", "# Hello\nworld")]);
+        b.include_file_index = false;
+        let md = render_merged_markdown(&b);
+        assert!(md.starts_with("# File: README.md\n\n## Hello\nworld\n"));
+        assert!(!md.contains("Bundled Files"));
+    }
+
+    #[test]
+    fn markdown_strips_images_before_heading_shift() {
+        let src = "# <img src=\"a.png\" /> Title\n\n[![CI](https://x/badge.svg)](https://x)\n\n```html\n<img src=\"keep\">\n```\n";
+        let mut b = bundle(vec![doc(1, "README.md", "md", src)]);
+        b.include_file_index = false;
+        let md = render_merged_markdown(&b);
+        assert!(md.contains("## Title\n"));
+        assert!(!md.contains("badge.svg"));
+        assert!(md.contains("<img src=\"keep\">"));
+
+        b.strip_html_images = false;
+        let md = render_merged_markdown(&b);
+        assert!(md.contains("## <img src=\"a.png\" /> Title"));
+        assert!(md.contains("badge.svg"));
+    }
+
+    #[test]
+    fn xml_manifest_count_and_untouched_cdata() {
+        let raw = "# T <img src=\"a.png\">\n![](x.png)\n";
+        let mut b = bundle(vec![doc(1, "a.md", "md", raw), doc(2, "b.txt", "txt", "x")]);
+        let xml = render_agent_xml(&b).unwrap();
+        assert!(xml.contains("count=\"2\""));
+        assert!(xml.contains("<manifest>"));
+        assert!(xml.contains("<entry index=\"1\" path=\"a.md\"/>"));
+        assert!(xml.contains(&format!("<![CDATA[{raw}]]>")));
+        assert!(xml.find("<manifest>").unwrap() < xml.find("<document ").unwrap());
+
+        b.include_file_index = false;
+        let xml = render_agent_xml(&b).unwrap();
+        assert!(xml.contains("count=\"2\""));
+        assert!(!xml.contains("<manifest>"));
     }
 
     #[test]
@@ -275,7 +326,9 @@ mod tests {
             match reader.read_event().unwrap() {
                 Event::Start(e) if e.name().as_ref() == "documents" => {
                     for a in e.attributes().flatten() {
-                        bundle_attr = a.normalized_value(quick_xml::XmlVersion::Implicit1_0).unwrap().to_string();
+                        if a.key.as_ref() == "bundle" {
+                            bundle_attr = a.normalized_value(quick_xml::XmlVersion::Implicit1_0).unwrap().to_string();
+                        }
                     }
                 }
                 Event::Start(e) if e.name().as_ref() == "document" => {

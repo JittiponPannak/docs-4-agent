@@ -16,9 +16,15 @@ An offline desktop application (Rust + pure [GPUI](https://gpui.rs)) for merging
   "bundle_name": "project-knowledge-base",
   "output_dir": "dist",
   "formats": ["docx", "md", "xml"],
+  "include_file_index": true,
+  "strip_html_images": true,
   "files": ["README.md", "AGENTS.md", "docs/architecture.md"]
 }
 ```
+
+- Source files are read with line endings normalized to `\n`.
+- `include_file_index` prepends a bundled-file list (`# Bundled Files (N)` in `.md`, a `Heading 1` list in `.docx`, a `<manifest>` block plus `count` attribute in `.xml`).
+- `strip_html_images` removes `<img>` tags and image/badge-only lines from Markdown files (outside code blocks) in `.md` and `.docx` output; `.xml` payloads stay raw.
 
 Dropping a `docmerge.json` loads it and makes its folder the project root. Dropping files onto an empty window initializes a project automatically. Folder drops are scanned recursively (respecting `.gitignore`; `.git`, `node_modules`, `target`, `dist` are skipped).
 
