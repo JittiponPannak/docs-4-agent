@@ -1,0 +1,19 @@
+[package]
+name = "docs-4-agent"
+version = "0.1.0"
+edition = "2021"
+description = "Offline desktop app that merges ordered docs into .docx, .md and .xml bundles for AI agents"
+
+[dependencies]
+gpui = "0.2.2"
+pulldown-cmark = "0.13"
+docx-rs = "0.4"
+quick-xml = "0.42"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ignore = "0.4"
+pathdiff = "0.2"
+anyhow = "1"
+
+[dev-dependencies]
+tempfile = "3"
