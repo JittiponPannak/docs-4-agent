@@ -1,0 +1,23 @@
+{
+  "bundle_name": "docs-4-agent",
+  "output_dir": ".out",
+  "formats": [
+    "md"
+  ],
+  "files": [
+    "README.md",
+    "Cargo.toml",
+    "build.sh",
+    "build.bat",
+    "build.py",
+    "build.rs",
+    "src/export_text.rs",
+    "src/main.rs",
+    "src/manifest.rs",
+    "src/merger.rs",
+    "src/ui.rs",
+    "src/export_docx.rs"
+  ],
+  "include_file_index": true,
+  "strip_html_images": true
+}
