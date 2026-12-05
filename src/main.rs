@@ -28,6 +28,12 @@ fn main() {
             KeyBinding::new("cmd-e", ExportBundle, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         cx.activate(true);
 
         let bounds = Bounds::centered(None, size(px(960.), px(680.)), cx);
@@ -37,6 +43,7 @@ fn main() {
                 title: Some("docs-4-agent".into()),
                 ..Default::default()
             }),
+            app_id: Some("docs-4-agent".to_string()),
             ..Default::default()
         };
         cx.open_window(options, |window, cx| cx.new(|cx| AppView::new(window, cx)))

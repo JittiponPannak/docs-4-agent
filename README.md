@@ -29,10 +29,17 @@ An offline desktop application (Rust + pure [GPUI](https://gpui.rs)) for merging
 Dropping a `docmerge.json` loads it and makes its folder the project root. Dropping files onto an empty window initializes a project automatically. Folder drops are scanned recursively (respecting `.gitignore`; `.git`, `node_modules`, `target`, `dist` are skipped).
 
 ## Build & Run
+Launch the interactive TUI build manager (toggle target platforms, release/debug, package into `dist/`, run tests, or run `cargo clean`):
+- Windows: `build.bat` (or `python build.py`)
+- macOS / Linux: `./build.sh` (or `python3 build.py`)
+
+Or use Cargo directly:
 ```sh
 cargo run --release
 cargo test
 ```
-On Windows, building GPUI requires the MSVC toolchain and the Windows SDK (for `fxc.exe`).
+- **Windows:** Requires the MSVC toolchain and Windows SDK (`fxc.exe`). Embeds `icon.svg` as the `.exe` icon and runs without a console window.
+- **Linux:** Requires GPUI's system dev libraries (X11/Wayland, `libxkbcommon`, `fontconfig`, `freetype`, Vulkan). `build.py` also outputs a `.desktop` entry + `icon.svg` + `install.sh` under `dist/linux/` (and on Windows can optionally invoke WSL Cargo).
+- **macOS:** GPUI compiles Metal shaders via Apple's `xcrun`, so macOS binaries must be built on macOS with Xcode Command Line Tools installed. `build.py` packages `dist/macos-<arch>/docs-4-agent.app` with an `.icns` icon generated from `icon.svg`.
 
 Shortcuts: `Ctrl+O` open project, `Ctrl+Shift+O` add files, `Ctrl+E` export, `Ctrl+Q` quit (`Cmd` on macOS).
