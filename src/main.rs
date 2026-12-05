@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 mod export_docx;
 mod export_text;
 mod manifest;

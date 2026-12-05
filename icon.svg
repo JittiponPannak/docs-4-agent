@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  
+  <rect width="512" height="512" fill="#243347" />
+
+  <g transform="translate(-8, -6)">
+    
+    <path d="M 44 76 H 130 V 112 H 166 V 248 H 44 Z" fill="#67B7F0" />
+    <polygon points="136,76 166,106 136,106" fill="#67B7F0" />
+
+    
+    <rect x="44" y="264" width="122" height="172" fill="#67B7F0" />
+
+    
+    <rect x="68" y="136" width="140" height="224" fill="#243347" />
+
+    
+    <path d="M 80 148 H 174 V 182 H 208 V 348 H 130 V 298 H 80 Z" fill="#F2EFE9" />
+    <polygon points="180,148 208,176 180,176" fill="#F2EFE9" />
+    <polygon points="80,306 122,348 80,348" fill="#F2EFE9" />
+    <polygon points="86,304 124,304 124,342" fill="#67B7F0" />
+    <rect x="104" y="218" width="60" height="12" fill="#243347" />
+    <rect x="104" y="244" width="80" height="12" fill="#243347" />
+
+    
+    <path d="M 208 248 H 236 V 234 L 258 256 L 236 278 V 264 H 208 Z" fill="#67B7F0" />
+
+    
+    <path d="M 258 104 H 396 V 160 H 452 V 392 H 258 Z" fill="#F2EFE9" />
+    <polygon points="404,104 452,152 404,152" fill="#F2EFE9" />
+
+    
+    <rect x="290" y="176" width="76" height="14" fill="#67B7F0" />
+    <rect x="290" y="206" width="116" height="14" fill="#67B7F0" />
+    <rect x="290" y="236" width="130" height="14" fill="#67B7F0" />
+    <rect x="290" y="266" width="96" height="14" fill="#67B7F0" />
+    <rect x="290" y="296" width="110" height="14" fill="#67B7F0" />
+
+    
+    <path d="M 412 312 C 416 354, 434 372, 476 376 C 434 380, 416 398, 412 440 C 408 398, 390 380, 348 376 C 390 372, 408 354, 412 312 Z" fill="#243347" stroke="#243347" stroke-width="18" stroke-linejoin="round" />
+    <path d="M 412 312 C 416 354, 434 372, 476 376 C 434 380, 416 398, 412 440 C 408 398, 390 380, 348 376 C 390 372, 408 354, 412 312 Z" fill="#F5B041" />
+  </g>
+</svg>

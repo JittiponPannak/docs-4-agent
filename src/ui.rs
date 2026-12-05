@@ -1,9 +1,11 @@
 //! Pure GPUI view: toolbar, drop zone, reorderable file list and status bar.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{
-    div, prelude::*, px, rgb, rgba, Context, ElementId, ExternalPaths, FocusHandle, IntoElement, PathPromptOptions, Render, SharedString, Stateful, Window,
+    div, img, prelude::*, px, rgb, rgba, Context, ElementId, ExternalPaths, FocusHandle, Image,
+    ImageFormat, IntoElement, PathPromptOptions, Render, SharedString, Stateful, Window,
 };
 
 use crate::manifest::{self, ExportFormat, Manifest, MANIFEST_FILENAME};
@@ -80,6 +82,7 @@ pub struct AppView {
     status_kind: StatusKind,
     is_exporting: bool,
     focus_handle: FocusHandle,
+    app_icon: Arc<Image>,
 }
 
 fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool) -> Stateful<gpui::Div> {
@@ -135,6 +138,10 @@ impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle);
+        let app_icon = Arc::new(Image::from_bytes(
+            ImageFormat::Svg,
+            include_bytes!("../icon.svg").to_vec(),
+        ));
         AppView {
             project_root: None,
             manifest: Manifest::default(),
@@ -143,6 +150,7 @@ impl AppView {
             status_kind: StatusKind::Info,
             is_exporting: false,
             focus_handle,
+            app_icon,
         }
     }
 
@@ -432,6 +440,7 @@ impl AppView {
             .bg(rgb(PANEL))
             .border_b_1()
             .border_color(rgb(BORDER))
+            .child(img(self.app_icon.clone()).size(px(26.)).rounded_md())
             .child(
                 button("open-project", "Open Project Folder", false)
                     .on_click(cx.listener(|this, _, _, cx| this.open_project(cx))),
@@ -479,6 +488,7 @@ impl AppView {
                 .border_2()
                 .border_color(rgb(BORDER))
                 .bg(rgb(PANEL))
+                .child(img(self.app_icon.clone()).size(px(64.)).rounded_lg())
                 .child(
                     div()
                         .text_xl()

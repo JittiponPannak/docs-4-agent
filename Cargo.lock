@@ -1383,11 +1383,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "docx-rs",
+ "embed-resource",
  "gpui",
  "ignore",
  "pathdiff",
  "pulldown-cmark",
  "quick-xml 0.42.0",
+ "resvg",
  "serde",
  "serde_json",
  "tempfile",
