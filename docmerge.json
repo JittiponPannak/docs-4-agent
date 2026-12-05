@@ -12,10 +12,13 @@
     "build.py",
     "build.rs",
     "src/export_text.rs",
+    "src/lib.rs",
     "src/main.rs",
     "src/manifest.rs",
     "src/merger.rs",
     "src/ui.rs",
+    "src/cli.rs",
+    "src/export.rs",
     "src/export_docx.rs"
   ],
   "include_file_index": true,
