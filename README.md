@@ -2,6 +2,12 @@
 
 An offline desktop app and headless CLI built with Rust and pure [GPUI](https://gpui.rs) that merges ordered project docs and text files into a single `.docx`, `.md`, or `.xml` bundle—ready for external LLMs, AI agents, Google Docs, and NotebookLM.
 
+## Preview
+
+<center>
+<img src="main.png" width=80%></img>
+</center>
+
 ## Why
 
 I built this while working on [KaizerVibe](https://github.com/JittiponPannak/KaizerVibe) and using Gemini Notebooks to plan things out. Re-uploading multiple text sources every time the project changed got tedious fast—so I did the next best thing and reinvented a text-merging app in Rust.
@@ -117,6 +123,7 @@ cargo test
 This project was vibe-coded with AI assistance, with human review of the end result and manual code inspections.
 
 Models used:
+
 * Gemini 4 Neon
 * Claude Sonnet 5.5
 * Gemini 4 Hydrogen
