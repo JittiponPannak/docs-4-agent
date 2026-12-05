@@ -1,16 +1,31 @@
 # docs-4-agent
 
-An offline desktop application (Rust + pure [GPUI](https://gpui.rs)) for merging ordered project documentation and text files into a single `.docx`, `.md`, or `.xml` file for AI agents, Google Docs, and NotebookLM.
+An offline desktop app built with Rust and pure [GPUI](https://gpui.rs) that merges ordered project docs and text files into a single `.docx`, `.md`, or `.xml` bundle—ready for external LLMs, AI agents, Google Docs, and NotebookLM.
+
+## Why
+
+I built this while working on [KaizerVibe](https://github.com/JittiponPannak/KaizerVibe) and using Gemini Notebooks to plan things out. Re-uploading multiple text sources every time the project changed got tedious fast—so I did the next best thing and reinvented a text-merging app in Rust.
+
+## Goal
+
+Make it effortless to combine ordered project files into one clean, self-contained document that external LLMs and AI agents can read, reference, and audit.
 
 ## What It Does
-- Accepts individual text files (`README.md`, `AGENTS.md`, `.md`, `.txt`, `.xml`, `.json`, `.yaml`, `.toml`) or folders via file picker or drag-and-drop (anywhere on the window).
-- Lets you reorder files in a list (drag rows or use ↑ / ↓) and saves the order and settings per project in `docmerge.json`.
-- Exports the combined files into:
-  - **`.docx`** with `Heading 1` sections per file for Microsoft Word, LibreOffice Writer, Google Docs, and NotebookLM.
-  - **`.md`** with normalized heading levels and file headers.
-  - **`.xml`** wrapping each file in `<document index="..." path="...">` tags with `CDATA` blocks.
+
+* **Flexible Input:** Add files or folders via the file picker, or drag and drop them anywhere onto the window.
+  * **Individual files:** Accepts any valid UTF-8 text file (including source code like `.rs`, `.py`, or `.ts`); binary files are skipped.
+  * **Folder drops:** Recursively scans folders while respecting `.gitignore` (skipping `.git`, `node_modules`, `target`, and `dist`) for supported text and doc formats (`.md`, `.markdown`, `.txt`, `.xml`, `.json`, `.toml`, `.yaml`, `.yml`, `.rst`, `.adoc`, `.csv`).
+* **Ordered Project Bundles:** Reorder files by dragging rows or using `↑` / `↓`, remove entries with `×`, and automatically save your file order and settings per project in `docmerge.json`.
+* **Multi-Format Export:** Toggle any combination of output formats directly from the toolbar:
+  * **`.docx`** — Formatted with `Title` and `Heading 1`–`Heading 4` outlines per file (plus shaded `Consolas` code blocks) for Microsoft Word, LibreOffice Writer, Google Docs, and NotebookLM.
+  * **`.md`** — Merged Markdown with `# File: <path>` headers, shifted ATX heading levels outside code fences, and fenced code blocks for non-Markdown files.
+  * **`.xml`** — Structured `<documents>` output wrapping each raw file in `<document index="..." path="...">` tags with safe `CDATA` blocks.
+* **Export Summary:** Reports total files, word count, and approximate token count (`chars / 4`) in the status bar after exporting, along with warnings for any missing or unreadable files.
 
 ## `docmerge.json`
+
+Each project stores its bundle configuration in a `docmerge.json` file at the project root:
+
 ```json
 {
   "bundle_name": "project-knowledge-base",
@@ -22,24 +37,47 @@ An offline desktop application (Rust + pure [GPUI](https://gpui.rs)) for merging
 }
 ```
 
-- Source files are read with line endings normalized to `\n`.
-- `include_file_index` prepends a bundled-file list (`# Bundled Files (N)` in `.md`, a `Heading 1` list in `.docx`, a `<manifest>` block plus `count` attribute in `.xml`).
-- `strip_html_images` removes `<img>` tags and image/badge-only lines from Markdown files (outside code blocks) in `.md` and `.docx` output; `.xml` payloads stay raw.
+* **Normalization:** Strips UTF-8 BOMs and normalizes line endings to `\n`.
+* **`include_file_index` (`File Index` toggle):** Prepends a table of bundled files (`# Bundled Files (N)` in `.md`, a `Heading 1` list in `.docx`, and a `<manifest>` block with a `count` attribute in `.xml`).
+* **`strip_html_images` (`Strip Images` toggle):** Cleans Markdown files outside code spans and fences in `.md` and `.docx` exports by removing HTML `<img>` tags and badge/empty-alt lines, while replacing meaningful standalone Markdown images with `[Image: alt]`. `.xml` payloads always stay raw.
 
-Dropping a `docmerge.json` loads it and makes its folder the project root. Dropping files onto an empty window initializes a project automatically. Folder drops are scanned recursively (respecting `.gitignore`; `.git`, `node_modules`, `target`, `dist` are skipped).
+Dropping a `docmerge.json` onto the window loads it and sets its folder as the project root. Dropping files or folders onto an empty window initializes a project automatically.
+
+## Keyboard Shortcuts
+
+| Action | Windows / Linux | macOS |
+| ----- | ----- | ----- |
+| Open project folder | `Ctrl+O` | `Cmd+O` |
+| Add files | `Ctrl+Shift+O` | `Cmd+Shift+O` |
+| Export bundle | `Ctrl+E` | `Cmd+E` |
+| Quit | `Ctrl+Q` | `Cmd+Q` |
 
 ## Build & Run
-Launch the interactive TUI build manager (toggle target platforms, release/debug, package into `dist/`, run tests, or run `cargo clean`):
-- Windows: `build.bat` (or `python build.py`)
-- macOS / Linux: `./build.sh` (or `python3 build.py`)
 
-Or use Cargo directly:
+### Interactive TUI Build Manager
+
+Use the stdlib-only Python TUI build manager to toggle target platforms, switch between `release` and `debug`, package builds into `dist/`, run tests, or run `cargo clean`:
+
+* **Windows:** `build.bat` (or `python build.py`)
+* **macOS / Linux:** `./build.sh` (or `python3 build.py`)
+
+Non-interactive CLI flags are also supported for scripting:
+
+```sh
+python3 build.py --build --platforms windows,linux
+python3 build.py --test
+python3 build.py --clean       # or --clean-all to also remove dist/
+```
+
+### Cargo Directly
+
 ```sh
 cargo run --release
 cargo test
 ```
-- **Windows:** Requires the MSVC toolchain and Windows SDK (`fxc.exe`). Embeds `icon.svg` as the `.exe` icon and runs without a console window.
-- **Linux:** Requires GPUI's system dev libraries (X11/Wayland, `libxkbcommon`, `fontconfig`, `freetype`, Vulkan). `build.py` also outputs a `.desktop` entry + `icon.svg` + `install.sh` under `dist/linux/` (and on Windows can optionally invoke WSL Cargo).
-- **macOS:** GPUI compiles Metal shaders via Apple's `xcrun`, so macOS binaries must be built on macOS with Xcode Command Line Tools installed. `build.py` packages `dist/macos-<arch>/docs-4-agent.app` with an `.icns` icon generated from `icon.svg`.
 
-Shortcuts: `Ctrl+O` open project, `Ctrl+Shift+O` add files, `Ctrl+E` export, `Ctrl+Q` quit (`Cmd` on macOS).
+### Platform Notes
+
+* **Windows:** Requires the MSVC toolchain and Windows SDK (`fxc.exe`). Embeds `icon.svg` as the `.exe` icon and runs without a console window.
+* **Linux:** Requires GPUI's system dev libraries (X11/Wayland, `libxkbcommon`, `fontconfig`, `freetype`, Vulkan). `build.py` packages the binary with a `.desktop` entry, `icon.svg`, and `install.sh` under `dist/linux/` (and can optionally invoke WSL Cargo on Windows).
+* **macOS:** GPUI compiles Metal shaders via Apple's `xcrun`, so macOS binaries must be built on macOS with Xcode Command Line Tools installed. `build.py` packages `dist/macos-<arch>/docs-4-agent.app` with an `.icns` icon generated from `icon.svg`.
