@@ -49,6 +49,16 @@ Each project stores its bundle configuration in a `docmerge.json` file at the pr
 
 Dropping a `docmerge.json` onto the window loads it and sets its folder as the project root. Dropping files or folders onto an empty window initializes a project automatically.
 
+## Recent Projects
+
+The `Recently Opened Projects ▸` menu stores up to 12 recently opened project folders in an OS-native `recent.json` file:
+
+* **Windows:** `%APPDATA%\docs-4-agent\recent.json` (typically `C:\Users\<Username>\AppData\Roaming\docs-4-agent\recent.json`)
+* **macOS:** `~/Library/Application Support/docs-4-agent/recent.json`
+* **Linux:** `$XDG_CONFIG_HOME/docs-4-agent/recent.json` (falls back to `~/.config/docs-4-agent/recent.json`)
+
+*(If you'd prefer a portable `recent.json` next to the executable instead of the OS config folder, you can customize `default_recent_path()` in `crates/docs-4-agent-core/src/recent.rs`.)*
+
 ## CLI Usage
 
 `docs-4-agent` is the combined GUI + CLI binary: running it with no arguments launches the GUI, and passing arguments runs headlessly without initializing a window.

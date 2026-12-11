@@ -1388,7 +1388,7 @@ dependencies = [
 
 [[package]]
 name = "docs-4-agent-cli"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "docs-4-agent-core",
  "tempfile",
@@ -1396,7 +1396,7 @@ dependencies = [
 
 [[package]]
 name = "docs-4-agent-core"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "ignore",
@@ -1411,7 +1411,7 @@ dependencies = [
 
 [[package]]
 name = "docs-4-agent-gui"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "docs-4-agent-core",
  "embed-resource",
