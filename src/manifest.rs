@@ -18,6 +18,7 @@ pub const SUPPORTED_TEXT_EXTENSIONS: &[&str] = &[
 ];
 
 const SKIPPED_DIRS: &[&str] = &[".git", "node_modules", "target", "dist"];
+const UTF8_CHECK_CHUNK_SIZE: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -276,6 +277,14 @@ fn clean_canonical(path: &Path) -> PathBuf {
     }
 }
 
+fn parent_dir_canonical(path: &Path) -> PathBuf {
+    let canonical = clean_canonical(path);
+    match canonical.parent() {
+        Some(p) if !p.as_os_str().is_empty() => clean_canonical(p),
+        _ => clean_canonical(Path::new(".")),
+    }
+}
+
 /// Returns `path` relative to `project_root` with `/` separators.
 /// Falls back to the absolute path (with `/` separators) if no relative path exists.
 pub fn normalize_relative_path(path: &Path, project_root: &Path) -> String {
@@ -285,19 +294,47 @@ pub fn normalize_relative_path(path: &Path, project_root: &Path) -> String {
     rel.to_string_lossy().replace('\\', "/")
 }
 
+fn is_valid_utf8_reader<R: Read>(mut reader: R) -> std::io::Result<bool> {
+    let mut buf = vec![0u8; UTF8_CHECK_CHUNK_SIZE + 4];
+    let mut pending = 0usize;
+
+    loop {
+        let n = match reader.read(&mut buf[pending..pending + UTF8_CHECK_CHUNK_SIZE]) {
+            Ok(0) => return Ok(pending == 0),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+
+        if buf[pending..pending + n].contains(&0) {
+            return Ok(false);
+        }
+
+        let total = pending + n;
+        match std::str::from_utf8(&buf[..total]) {
+            Ok(_) => {
+                pending = 0;
+            }
+            Err(err) => {
+                if err.error_len().is_some() {
+                    return Ok(false);
+                }
+                let valid_up_to = err.valid_up_to();
+                buf.copy_within(valid_up_to..total, 0);
+                pending = total - valid_up_to;
+            }
+        }
+    }
+}
+
 /// `Ok(true)` if the path is a regular file with valid UTF-8 content without NUL bytes.
 pub fn is_valid_utf8_text_file(path: &Path) -> Result<bool> {
     if !path.is_file() {
         return Ok(false);
     }
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .and_then(|mut f| f.read_to_end(&mut bytes))
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    if bytes.contains(&0) {
-        return Ok(false);
-    }
-    Ok(std::str::from_utf8(&bytes).is_ok())
+    let file =
+        fs::File::open(path).with_context(|| format!("failed to read {}", path.display()))?;
+    is_valid_utf8_reader(file).with_context(|| format!("failed to read {}", path.display()))
 }
 
 fn has_supported_extension(path: &Path) -> bool {
@@ -352,42 +389,98 @@ fn is_manifest_file(path: &Path) -> bool {
             .unwrap_or(false)
 }
 
-/// Ingests dropped / picked paths into the manifest and saves `docmerge.json`.
-pub fn ingest_paths(
-    project_root: &mut Option<PathBuf>,
-    manifest: &mut Manifest,
-    paths: &[PathBuf],
-) -> Result<IngestReport> {
-    let mut report = IngestReport::default();
+#[derive(Debug, Clone)]
+pub struct ScannedPaths {
+    pub loaded_manifest: Option<(PathBuf, Manifest)>,
+    pub cold_start: Option<(PathBuf, Manifest, bool)>,
+    pub discovered_files: Vec<PathBuf>,
+    pub skipped_binary: usize,
+    pub skipped_unreadable: usize,
+}
+
+/// Performs read-only directory scanning, UTF-8 validation, and manifest loading.
+pub fn scan_paths_for_ingest(paths: &[PathBuf], has_project_root: bool) -> Result<ScannedPaths> {
+    let mut scanned = ScannedPaths {
+        loaded_manifest: None,
+        cold_start: None,
+        discovered_files: Vec::new(),
+        skipped_binary: 0,
+        skipped_unreadable: 0,
+    };
 
     // 1. A dropped docmerge.json loads immediately and sets the project root.
     if let Some(m) = paths.iter().find(|p| is_manifest_file(p)) {
-        let parent = m
-            .parent()
-            .map(clean_canonical)
-            .unwrap_or_else(|| PathBuf::from("."));
-        *manifest = Manifest::load(m)?;
-        *project_root = Some(parent.clone());
-        report.loaded_manifest_root = Some(parent);
-        report.loaded_manifest_files = manifest.files.len();
+        let parent = parent_dir_canonical(m);
+        let loaded = Manifest::load(m)?;
+        scanned.loaded_manifest = Some((parent, loaded));
     }
 
     // 2. Cold-start auto-initialization.
     let candidates: Vec<&PathBuf> = paths.iter().filter(|p| !is_manifest_file(p)).collect();
-    if project_root.is_none() {
+    if !has_project_root && scanned.loaded_manifest.is_none() {
         if let Some(first) = candidates.first() {
             let root = if first.is_dir() {
                 clean_canonical(first)
             } else {
-                first
-                    .parent()
-                    .map(clean_canonical)
-                    .unwrap_or_else(|| PathBuf::from("."))
+                parent_dir_canonical(first)
             };
-            let (loaded, _existing) = Manifest::load_or_init(&root)?;
+            let (loaded, existing) = Manifest::load_or_init(&root)?;
+            scanned.cold_start = Some((root, loaded, existing));
+        }
+    }
+
+    // 3. Collect valid text files without mutating manifest or writing to disk.
+    for path in candidates {
+        if path.is_dir() {
+            scanned.discovered_files.extend(scan_directory_for_docs(path));
+        } else if path.is_file() {
+            match is_valid_utf8_text_file(path) {
+                Ok(true) => scanned.discovered_files.push(clean_canonical(path)),
+                Ok(false) => scanned.skipped_binary += 1,
+                Err(_) => scanned.skipped_unreadable += 1,
+            }
+        } else {
+            scanned.skipped_unreadable += 1;
+        }
+    }
+
+    Ok(scanned)
+}
+
+/// Merges a pre-scanned batch into the current manifest and persists only if modified/created.
+pub fn apply_scanned_paths(
+    project_root: &mut Option<PathBuf>,
+    manifest: &mut Manifest,
+    scanned: ScannedPaths,
+) -> Result<IngestReport> {
+    let mut report = IngestReport {
+        skipped_binary: scanned.skipped_binary,
+        skipped_unreadable: scanned.skipped_unreadable,
+        ..IngestReport::default()
+    };
+    let mut created_new_manifest = false;
+
+    if let Some((parent, loaded)) = scanned.loaded_manifest {
+        report.loaded_manifest_files = loaded.files.len();
+        report.loaded_manifest_root = Some(parent.clone());
+        *manifest = loaded;
+        *project_root = Some(parent);
+    }
+
+    if project_root.is_none() {
+        if let Some((root, mut loaded, existing)) = scanned.cold_start {
+            if existing {
+                report.loaded_manifest_files = loaded.files.len();
+                report.loaded_manifest_root = Some(root.clone());
+            } else {
+                loaded.formats = manifest.formats.clone();
+                loaded.include_file_index = manifest.include_file_index;
+                loaded.strip_html_images = manifest.strip_html_images;
+                report.initialized_root = Some(root.clone());
+                created_new_manifest = true;
+            }
             *manifest = loaded;
-            *project_root = Some(root.clone());
-            report.initialized_root = Some(root);
+            *project_root = Some(root);
         }
     }
 
@@ -395,34 +488,30 @@ pub fn ingest_paths(
         return Ok(report);
     };
 
-    // 3. Append files.
-    for path in candidates {
-        let mut to_add: Vec<PathBuf> = Vec::new();
-        if path.is_dir() {
-            to_add = scan_directory_for_docs(path);
-        } else if path.is_file() {
-            match is_valid_utf8_text_file(path) {
-                Ok(true) => to_add.push(path.clone()),
-                Ok(false) => report.skipped_binary += 1,
-                Err(_) => report.skipped_unreadable += 1,
-            }
+    for file in scanned.discovered_files {
+        let rel = normalize_relative_path(&file, &root);
+        if manifest.files.contains(&rel) {
+            report.skipped_duplicates += 1;
         } else {
-            report.skipped_unreadable += 1;
-        }
-        for file in to_add {
-            let rel = normalize_relative_path(&file, &root);
-            if manifest.files.contains(&rel) {
-                report.skipped_duplicates += 1;
-            } else {
-                manifest.files.push(rel);
-                report.added += 1;
-            }
+            manifest.files.push(rel);
+            report.added += 1;
         }
     }
 
-    // 4. Persist.
-    manifest.save(&root)?;
+    if created_new_manifest || report.added > 0 {
+        manifest.save(&root)?;
+    }
     Ok(report)
+}
+
+/// Ingests dropped / picked paths into the manifest and saves `docmerge.json` if changed/new.
+pub fn ingest_paths(
+    project_root: &mut Option<PathBuf>,
+    manifest: &mut Manifest,
+    paths: &[PathBuf],
+) -> Result<IngestReport> {
+    let scanned = scan_paths_for_ingest(paths, project_root.is_some())?;
+    apply_scanned_paths(project_root, manifest, scanned)
 }
 
 #[cfg(test)]
@@ -639,5 +728,216 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(entries, vec![MANIFEST_FILENAME]);
+    }
+
+    #[test]
+    fn streaming_utf8_split_multibyte_across_chunk_boundary() {
+        let crab = "🦀".as_bytes(); // 4-byte UTF-8: F0 9F A6 80
+        for split in 1..crab.len() {
+            let mut data = vec![b'a'; UTF8_CHECK_CHUNK_SIZE - split];
+            data.extend_from_slice(crab);
+            data.extend_from_slice(b"trailing");
+            assert!(
+                is_valid_utf8_reader(std::io::Cursor::new(&data)).unwrap(),
+                "failed for split={split}"
+            );
+        }
+
+        // Truncated multi-byte sequence at EOF must be rejected.
+        let mut truncated = vec![b'a'; UTF8_CHECK_CHUNK_SIZE - 1];
+        truncated.extend_from_slice(&crab[..2]);
+        assert!(!is_valid_utf8_reader(std::io::Cursor::new(&truncated)).unwrap());
+
+        // Invalid continuation across chunk boundary must be rejected.
+        let mut bad_cont = vec![b'a'; UTF8_CHECK_CHUNK_SIZE - 1];
+        bad_cont.push(crab[0]);
+        bad_cont.push(b'x');
+        assert!(!is_valid_utf8_reader(std::io::Cursor::new(&bad_cont)).unwrap());
+    }
+
+    #[test]
+    fn streaming_utf8_aborts_early_on_nul_and_invalid_utf8() {
+        struct CountingReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            max_chunk: usize,
+        }
+
+        impl<'a> Read for CountingReader<'a> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.pos >= self.data.len() {
+                    return Ok(0);
+                }
+                let len = buf
+                    .len()
+                    .min(self.max_chunk)
+                    .min(self.data.len() - self.pos);
+                buf[..len].copy_from_slice(&self.data[self.pos..self.pos + len]);
+                self.pos += len;
+                Ok(len)
+            }
+        }
+
+        let mut nul_data = vec![b'a'; UTF8_CHECK_CHUNK_SIZE * 4];
+        nul_data[100] = 0;
+        let mut reader = CountingReader {
+            data: &nul_data,
+            pos: 0,
+            max_chunk: UTF8_CHECK_CHUNK_SIZE,
+        };
+        assert!(!is_valid_utf8_reader(&mut reader).unwrap());
+        assert!(reader.pos <= UTF8_CHECK_CHUNK_SIZE);
+
+        let mut invalid_data = vec![b'a'; UTF8_CHECK_CHUNK_SIZE * 4];
+        invalid_data[128] = 0xFF;
+        let mut reader2 = CountingReader {
+            data: &invalid_data,
+            pos: 0,
+            max_chunk: UTF8_CHECK_CHUNK_SIZE,
+        };
+        assert!(!is_valid_utf8_reader(&mut reader2).unwrap());
+        assert!(reader2.pos <= UTF8_CHECK_CHUNK_SIZE);
+
+        let dir = tempdir().unwrap();
+        let big_bin = dir.path().join("big.bin");
+        fs::write(&big_bin, &nul_data).unwrap();
+        assert!(!is_valid_utf8_text_file(&big_bin).unwrap());
+    }
+
+    #[test]
+    fn single_component_relative_path_canonicalizes_parent() {
+        let dot = clean_canonical(Path::new("."));
+        assert_eq!(parent_dir_canonical(Path::new("README.md")), dot);
+        assert_eq!(
+            parent_dir_canonical(Path::new("definitely_missing_single_component.md")),
+            dot
+        );
+
+        let scanned = scan_paths_for_ingest(&[PathBuf::from("README.md")], false).unwrap();
+        let (root, _, _) = scanned.cold_start.expect("expected cold_start");
+        assert_eq!(root, dot);
+    }
+
+    #[test]
+    fn cold_start_preserves_toolbar_options_for_new_manifest_only() {
+        // Brand-new manifest preserves pre-drop toolbar options.
+        let dir_new = tempdir().unwrap();
+        let r_new = dir_new.path();
+        fs::write(r_new.join("a.md"), "hello").unwrap();
+
+        let mut root = None;
+        let mut m = Manifest {
+            formats: vec![ExportFormat::Md],
+            include_file_index: false,
+            strip_html_images: false,
+            ..Manifest::default()
+        };
+        let rep = ingest_paths(&mut root, &mut m, &[r_new.join("a.md")]).unwrap();
+        assert!(rep.initialized_root.is_some());
+        assert_eq!(m.formats, vec![ExportFormat::Md]);
+        assert!(!m.include_file_index);
+        assert!(!m.strip_html_images);
+
+        let saved = Manifest::load(&r_new.join(MANIFEST_FILENAME)).unwrap();
+        assert_eq!(saved.formats, vec![ExportFormat::Md]);
+        assert!(!saved.include_file_index);
+        assert!(!saved.strip_html_images);
+
+        // Existing docmerge.json settings take precedence on cold-start.
+        let dir_existing = tempdir().unwrap();
+        let r_existing = dir_existing.path();
+        fs::write(r_existing.join("a.md"), "hello").unwrap();
+        let mut existing_manifest = Manifest::new_for_dir(r_existing);
+        existing_manifest.formats = vec![ExportFormat::Xml];
+        existing_manifest.include_file_index = true;
+        existing_manifest.strip_html_images = true;
+        existing_manifest.save(r_existing).unwrap();
+
+        let mut root2 = None;
+        let mut toolbar_m = Manifest {
+            formats: vec![ExportFormat::Md],
+            include_file_index: false,
+            strip_html_images: false,
+            ..Manifest::default()
+        };
+        let rep2 = ingest_paths(&mut root2, &mut toolbar_m, &[r_existing.join("a.md")]).unwrap();
+        assert!(rep2.initialized_root.is_none());
+        assert!(rep2.loaded_manifest_root.is_some());
+        assert_eq!(toolbar_m.formats, vec![ExportFormat::Xml]);
+        assert!(toolbar_m.include_file_index);
+        assert!(toolbar_m.strip_html_images);
+    }
+
+    #[test]
+    fn read_only_load_does_not_rewrite_manifest() {
+        let dir = tempdir().unwrap();
+        let r = dir.path();
+        fs::write(r.join("a.md"), "hello").unwrap();
+        let manifest_path = r.join(MANIFEST_FILENAME);
+        let raw_minified = r#"{"bundle_name":"keep-exact","files":["a.md"]}"#;
+        fs::write(&manifest_path, raw_minified).unwrap();
+
+        // 1. Dropping docmerge.json alone must not rewrite it.
+        let mut root = None;
+        let mut m = Manifest::default();
+        let rep1 = ingest_paths(&mut root, &mut m, &[manifest_path.clone()]).unwrap();
+        assert_eq!(rep1.loaded_manifest_files, 1);
+        assert_eq!(fs::read_to_string(&manifest_path).unwrap(), raw_minified);
+
+        // 2. Dropping an already-present file on cold-start must not rewrite it.
+        let mut root2 = None;
+        let mut m2 = Manifest::default();
+        let rep2 = ingest_paths(&mut root2, &mut m2, &[r.join("a.md")]).unwrap();
+        assert_eq!(rep2.added, 0);
+        assert_eq!(rep2.skipped_duplicates, 1);
+        assert_eq!(fs::read_to_string(&manifest_path).unwrap(), raw_minified);
+
+        // 3. Dropping a duplicate into an already-open manifest must not rewrite it.
+        let rep3 = ingest_paths(&mut root2, &mut m2, &[r.join("a.md")]).unwrap();
+        assert_eq!(rep3.added, 0);
+        assert_eq!(rep3.skipped_duplicates, 1);
+        assert_eq!(fs::read_to_string(&manifest_path).unwrap(), raw_minified);
+    }
+
+    #[test]
+    fn apply_scanned_paths_merges_into_current_manifest_preserving_concurrent_edits() {
+        let dir = tempdir().unwrap();
+        let r = dir.path();
+        fs::write(r.join("a.md"), "a").unwrap();
+        fs::write(r.join("b.md"), "b").unwrap();
+        fs::write(r.join("c.md"), "c").unwrap();
+
+        let mut initial = Manifest::new_for_dir(r);
+        initial.files = vec!["a.md".into(), "b.md".into()];
+        initial.save(r).unwrap();
+
+        let mut root = Some(clean_canonical(r));
+        let mut current = Manifest::load(&r.join(MANIFEST_FILENAME)).unwrap();
+
+        // Background scan starts before concurrent UI edits.
+        let scanned = scan_paths_for_ingest(&[r.join("c.md")], true).unwrap();
+
+        // Concurrent UI edits happen while background scan is running.
+        current.files.swap(0, 1);
+        current.toggle_format(ExportFormat::Xml);
+        current.include_file_index = false;
+        current.output_dir = "custom-out".into();
+
+        // Merge scanned files into the latest manifest on UI thread.
+        let rep = apply_scanned_paths(&mut root, &mut current, scanned).unwrap();
+        assert_eq!(rep.added, 1);
+        assert_eq!(current.files, vec!["b.md", "a.md", "c.md"]);
+        assert_eq!(
+            current.formats,
+            vec![ExportFormat::Docx, ExportFormat::Md]
+        );
+        assert!(!current.include_file_index);
+        assert_eq!(current.output_dir, "custom-out");
+
+        let saved = Manifest::load(&r.join(MANIFEST_FILENAME)).unwrap();
+        assert_eq!(saved.files, vec!["b.md", "a.md", "c.md"]);
+        assert_eq!(saved.formats, vec![ExportFormat::Docx, ExportFormat::Md]);
+        assert!(!saved.include_file_index);
+        assert_eq!(saved.output_dir, "custom-out");
     }
 }

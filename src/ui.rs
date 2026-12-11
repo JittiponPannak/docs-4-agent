@@ -74,6 +74,8 @@ pub struct AppView {
     status_message: SharedString,
     status_kind: StatusKind,
     is_exporting: bool,
+    is_ingesting: bool,
+    ingest_generation: u64,
     focus_handle: FocusHandle,
     app_icon: Arc<Image>,
 }
@@ -142,6 +144,8 @@ impl AppView {
             status_message: "Drop files, folders or a docmerge.json to begin.".into(),
             status_kind: StatusKind::Info,
             is_exporting: false,
+            is_ingesting: false,
+            ingest_generation: 0,
             focus_handle,
             app_icon,
         }
@@ -177,24 +181,36 @@ impl AppView {
         if paths.is_empty() {
             return;
         }
-        let mut root = self.project_root.clone();
-        let mut manifest = self.manifest.clone();
+        if self.is_ingesting {
+            self.set_status(StatusKind::Info, "Already scanning dropped items…");
+            cx.notify();
+            return;
+        }
+        self.is_ingesting = true;
+        self.ingest_generation = self.ingest_generation.wrapping_add(1);
+        let generation = self.ingest_generation;
+        let has_project_root = self.project_root.is_some();
         self.set_status(StatusKind::Info, "Scanning dropped items…");
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let report = manifest::ingest_paths(&mut root, &mut manifest, &paths)
-                        .map_err(|e| format!("{e:#}"))?;
-                    Ok::<_, String>((root, manifest, report))
+                    manifest::scan_paths_for_ingest(&paths, has_project_root)
+                        .map_err(|e| format!("{e:#}"))
                 })
                 .await;
             this.update(cx, |this, cx| {
-                match result {
-                    Ok((root, manifest, report)) => {
-                        this.project_root = root;
-                        this.manifest = manifest;
+                if this.ingest_generation != generation {
+                    return;
+                }
+                this.is_ingesting = false;
+                let applied = result.and_then(|scanned| {
+                    manifest::apply_scanned_paths(&mut this.project_root, &mut this.manifest, scanned)
+                        .map_err(|e| format!("{e:#}"))
+                });
+                match applied {
+                    Ok(report) => {
                         this.refresh_rows();
                         let mut msg = report.summary();
                         if let Some(r) = &report.initialized_root {
@@ -207,7 +223,10 @@ impl AppView {
                         };
                         this.set_status(kind, msg);
                     }
-                    Err(e) => this.set_status(StatusKind::Error, format!("Drop failed: {e}")),
+                    Err(e) => {
+                        this.refresh_rows();
+                        this.set_status(StatusKind::Error, format!("Drop failed: {e}"));
+                    }
                 }
                 cx.notify();
             })
@@ -229,17 +248,27 @@ impl AppView {
             this.update(cx, |this, cx| {
                 let dir = manifest::strip_verbatim_prefix(&dir);
                 match Manifest::load_or_init(&dir) {
-                    Ok((manifest, existing)) => {
+                    Ok((mut manifest, existing)) => {
+                        this.ingest_generation = this.ingest_generation.wrapping_add(1);
+                        this.is_ingesting = false;
+                        if !existing && this.project_root.is_none() {
+                            manifest.formats = this.manifest.formats.clone();
+                            manifest.include_file_index = this.manifest.include_file_index;
+                            manifest.strip_html_images = this.manifest.strip_html_images;
+                        }
                         let count = manifest.files.len();
                         this.manifest = manifest;
                         this.project_root = Some(dir.clone());
-                        if this.save_manifest() {
-                            let msg = if existing {
-                                format!("Loaded {MANIFEST_FILENAME} ({count} files) from {}", dir.display())
-                            } else {
-                                format!("Initialized new project in {}", dir.display())
-                            };
-                            this.set_status(StatusKind::Success, msg);
+                        if existing {
+                            this.set_status(
+                                StatusKind::Success,
+                                format!("Loaded {MANIFEST_FILENAME} ({count} files) from {}", dir.display()),
+                            );
+                        } else if this.save_manifest() {
+                            this.set_status(
+                                StatusKind::Success,
+                                format!("Initialized new project in {}", dir.display()),
+                            );
                         }
                         this.refresh_rows();
                     }
