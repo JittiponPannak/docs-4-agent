@@ -18,10 +18,10 @@ Make it effortless to combine ordered project files into one clean, self-contain
 
 ## What It Does
 
-* **Flexible Input:** Add files or folders via the file picker, or drag and drop them anywhere onto the window.
+* **Flexible Input:** Open projects or add files via the `Project ▾` dropdown menu (`Open Project Folder…`, `Add Files…`, and a `Recently Opened Projects ▸` flyout backed by OS-native recent-projects storage), or drag and drop them anywhere onto the window.
   * **Individual files:** Accepts any valid UTF-8 text file (including source code like `.rs`, `.py`, or `.ts`); binary files are skipped.
   * **Folder drops:** Recursively scans folders while respecting `.gitignore` (skipping hidden dotfiles/dotdirs via standard ignore filters, plus `.git`, `node_modules`, `target`, and `dist`) for supported text and doc formats (`.md`, `.markdown`, `.txt`, `.xml`, `.json`, `.toml`, `.yaml`, `.yml`, `.rst`, `.adoc`, `.csv`).
-* **Ordered Project Bundles:** Reorder files by dragging rows or using `↑` / `↓`, remove entries with `×`, and automatically save your file order and settings per project in `docmerge.json`.
+* **Ordered Project Bundles:** Reorder files by dragging rows or using `↑` / `↓`, remove entries with `×`, clear all files with the two-step `Clear` / `Confirm Clear?` toolbar button (with one-click status-bar `Undo`), and automatically save your file order and settings per project in `docmerge.json`.
 * **Multi-Format Export:** Toggle any combination of output formats directly from the toolbar:
   * **`.docx`** — Formatted with `Title` and `Heading 1`–`Heading 4` outlines per file (plus shaded `Consolas` code blocks) for Microsoft Word, LibreOffice Writer, Google Docs, and NotebookLM.
   * **`.md`** — Merged Markdown with `# File: <path>` headers, shifted ATX heading levels outside code fences, and fenced code blocks for non-Markdown files.
@@ -60,6 +60,7 @@ If you only need headless automation (or want a lightweight executable with zero
 docs-4-agent init . README.md docs/
 docs-4-agent add CHANGELOG.md --project ./my-project
 docs-4-agent list ./my-project
+docs-4-agent clear ./my-project   # or pass path/to/docmerge.json
 
 # Or use the standalone CLI binary directly
 docs-4-agent-cli export ./my-project
@@ -78,6 +79,7 @@ Flags for `export` / `--headless`: `-f, --formats <csv>` (`docx,md,xml`), `-o, -
 | Open project folder | `Ctrl+O` | `Cmd+O` |
 | Add files | `Ctrl+Shift+O` | `Cmd+Shift+O` |
 | Export bundle | `Ctrl+E` | `Cmd+E` |
+| Dismiss menus / cancel clear | `Escape` | `Escape` |
 | Quit | `Ctrl+Q` | `Cmd+Q` |
 
 ## Platform Support

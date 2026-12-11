@@ -24,6 +24,7 @@ USAGE:
   docs-4-agent add <PATHS...> [--project <DIR>]
                                         Add files/folders to an existing docmerge.json
   docs-4-agent list [PATH]              List ordered files in docmerge.json
+  docs-4-agent clear [PATH]             Clear all files from docmerge.json
 
 EXPORT OPTIONS:
   -f, --formats <csv>   Comma-separated formats: docx,md,xml (in-memory override)
@@ -73,6 +74,7 @@ pub enum Command {
     Init { dir: PathBuf, paths: Vec<PathBuf> },
     Add { project: PathBuf, paths: Vec<PathBuf> },
     List { path: PathBuf },
+    Clear { path: PathBuf },
 }
 
 fn parse_formats_csv(raw: &str) -> Result<Vec<ExportFormat>, String> {
@@ -298,6 +300,31 @@ fn parse_list_args(rest: &[String]) -> Result<Command, String> {
     })
 }
 
+fn parse_clear_args(rest: &[String]) -> Result<Command, String> {
+    let mut path: Option<PathBuf> = None;
+    let mut end_of_flags = false;
+    for arg in rest {
+        if !end_of_flags && arg == "--" {
+            end_of_flags = true;
+            continue;
+        }
+        if !end_of_flags && (arg == "-h" || arg == "--help") {
+            return Ok(Command::Help);
+        }
+        if !end_of_flags && arg.starts_with('-') && arg != "-" {
+            return Err(format!("unknown flag for clear: {arg}"));
+        }
+        if path.is_none() {
+            path = Some(PathBuf::from(arg));
+        } else {
+            return Err(format!("unexpected extra argument for clear: {arg}"));
+        }
+    }
+    Ok(Command::Clear {
+        path: path.unwrap_or_else(|| PathBuf::from(".")),
+    })
+}
+
 pub fn parse_args(args: &[String]) -> Result<Command, String> {
     let Some(first) = args.first() else {
         return Ok(Command::Help);
@@ -314,6 +341,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         "init" => parse_init_args(&args[1..]),
         "add" => parse_add_args(&args[1..]),
         "list" => parse_list_args(&args[1..]),
+        "clear" => parse_clear_args(&args[1..]),
         other => Err(format!(
             "unknown command or option '{other}' (run with --help for usage)"
         )),
@@ -527,6 +555,21 @@ fn exec_list<W1: Write>(path: PathBuf, out: &mut W1) -> Result<(), String> {
     Ok(())
 }
 
+fn exec_clear<W1: Write>(path: PathBuf, out: &mut W1) -> Result<(), String> {
+    let (root, manifest_path) = resolve_manifest_path(&path)?;
+    let mut manifest = Manifest::load(&manifest_path).map_err(|e| format!("{e:#}"))?;
+    let count = manifest.files.len();
+    if count == 0 {
+        let _ = writeln!(out, "Cleared 0 files from {}", manifest_path.display());
+        return Ok(());
+    }
+    manifest.files.clear();
+    let saved_path = manifest.save(&root).map_err(|e| format!("{e:#}"))?;
+    let noun = if count == 1 { "file" } else { "files" };
+    let _ = writeln!(out, "Cleared {count} {noun} from {}", saved_path.display());
+    Ok(())
+}
+
 pub fn run_with_io<W1: Write, W2: Write>(args: &[String], out: &mut W1, err: &mut W2) -> i32 {
     let cmd = match parse_args(args) {
         Ok(c) => c,
@@ -549,6 +592,7 @@ pub fn run_with_io<W1: Write, W2: Write>(args: &[String], out: &mut W1, err: &mu
         Command::Init { dir, paths } => exec_init(dir, paths, out),
         Command::Add { project, paths } => exec_add(project, paths, out),
         Command::List { path } => exec_list(path, out),
+        Command::Clear { path } => exec_clear(path, out),
     };
 
     match res {
@@ -860,5 +904,140 @@ mod tests {
         assert_eq!(a_manifest.files, vec!["a.md"]);
         let b_after = fs::read_to_string(proj_b.join(MANIFEST_FILENAME)).unwrap();
         assert_eq!(b_before, b_after);
+    }
+
+    #[test]
+    fn parses_clear_args() {
+        assert_eq!(
+            parse_args(&s(&["clear"])).unwrap(),
+            Command::Clear {
+                path: PathBuf::from("."),
+            }
+        );
+        assert_eq!(
+            parse_args(&s(&["clear", "proj"])).unwrap(),
+            Command::Clear {
+                path: PathBuf::from("proj"),
+            }
+        );
+        assert_eq!(
+            parse_args(&s(&["clear", "proj/docmerge.json"])).unwrap(),
+            Command::Clear {
+                path: PathBuf::from("proj/docmerge.json"),
+            }
+        );
+        assert_eq!(parse_args(&s(&["clear", "-h"])).unwrap(), Command::Help);
+        assert_eq!(parse_args(&s(&["clear", "--help"])).unwrap(), Command::Help);
+        assert!(parse_args(&s(&["clear", "--bogus"])).is_err());
+        assert!(parse_args(&s(&["clear", "a", "b"])).is_err());
+    }
+
+    #[test]
+    fn clear_end_to_end_directory_and_manifest_path() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("README.md"), "# Hi\n").unwrap();
+        fs::write(root.join("note.txt"), "hello").unwrap();
+
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            run_with_io(
+                &s(&[
+                    "init",
+                    root.to_str().unwrap(),
+                    root.join("README.md").to_str().unwrap(),
+                    root.join("note.txt").to_str().unwrap(),
+                ]),
+                &mut out,
+                &mut err,
+            ),
+            0
+        );
+
+        let manifest_path = root.join(MANIFEST_FILENAME);
+        let mut custom = Manifest::load(&manifest_path).unwrap();
+        custom.bundle_name = "custom-pack".to_string();
+        custom.output_dir = "custom-out".to_string();
+        custom.formats = vec![ExportFormat::Md, ExportFormat::Xml];
+        custom.include_file_index = false;
+        custom.strip_html_images = false;
+        custom.save(root).unwrap();
+
+        out.clear();
+        err.clear();
+        let code = run_with_io(&s(&["clear", root.to_str().unwrap()]), &mut out, &mut err);
+        assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&err));
+        assert!(String::from_utf8_lossy(&out).contains("Cleared 2 files"));
+
+        let cleared = Manifest::load(&manifest_path).unwrap();
+        assert!(cleared.files.is_empty());
+        assert_eq!(cleared.bundle_name, "custom-pack");
+        assert_eq!(cleared.output_dir, "custom-out");
+        assert_eq!(cleared.formats, vec![ExportFormat::Md, ExportFormat::Xml]);
+        assert!(!cleared.include_file_index);
+        assert!(!cleared.strip_html_images);
+
+        // Clearing again when already empty is a clean no-op
+        out.clear();
+        err.clear();
+        let code = run_with_io(&s(&["clear", root.to_str().unwrap()]), &mut out, &mut err);
+        assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&err));
+        assert!(String::from_utf8_lossy(&out).contains("Cleared 0 files"));
+
+        // Add one file back, then clear using direct docmerge.json path
+        out.clear();
+        err.clear();
+        assert_eq!(
+            run_with_io(
+                &s(&[
+                    "add",
+                    "--project",
+                    root.to_str().unwrap(),
+                    root.join("README.md").to_str().unwrap(),
+                ]),
+                &mut out,
+                &mut err,
+            ),
+            0
+        );
+
+        out.clear();
+        err.clear();
+        let code = run_with_io(
+            &s(&["clear", manifest_path.to_str().unwrap()]),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&err));
+        let stdout = String::from_utf8_lossy(&out);
+        assert!(stdout.contains("Cleared 1 file from"));
+        assert!(!stdout.contains("Cleared 1 files"));
+        assert!(Manifest::load(&manifest_path).unwrap().files.is_empty());
+
+        // Missing manifest / nonexistent path return non-zero
+        let empty_dir = tempdir().unwrap();
+        out.clear();
+        err.clear();
+        assert_ne!(
+            run_with_io(
+                &s(&["clear", empty_dir.path().to_str().unwrap()]),
+                &mut out,
+                &mut err
+            ),
+            0
+        );
+        assert!(!err.is_empty());
+
+        out.clear();
+        err.clear();
+        assert_ne!(
+            run_with_io(
+                &s(&["clear", root.join("does-not-exist").to_str().unwrap()]),
+                &mut out,
+                &mut err
+            ),
+            0
+        );
+        assert!(!err.is_empty());
     }
 }

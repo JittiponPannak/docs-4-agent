@@ -81,6 +81,8 @@ pub struct AppView {
     project_menu_open: bool,
     recent_submenu_open: bool,
     recent_projects: Vec<RecentProject>,
+    confirm_clear_files: bool,
+    last_cleared_files: Option<Vec<String>>,
     focus_handle: FocusHandle,
     app_icon: Arc<Image>,
 }
@@ -154,6 +156,8 @@ impl AppView {
             project_menu_open: false,
             recent_submenu_open: false,
             recent_projects: RecentProjects::load().entries,
+            confirm_clear_files: false,
+            last_cleared_files: None,
             focus_handle,
             app_icon,
         }
@@ -164,6 +168,21 @@ impl AppView {
         self.recent_submenu_open = false;
     }
 
+    fn cancel_clear_confirm(&mut self, cx: &mut Context<Self>) {
+        if self.confirm_clear_files {
+            self.confirm_clear_files = false;
+            cx.notify();
+        }
+    }
+
+    fn dismiss_overlays(&mut self, cx: &mut Context<Self>) {
+        if self.project_menu_open || self.recent_submenu_open || self.confirm_clear_files {
+            self.close_menus_quiet();
+            self.confirm_clear_files = false;
+            cx.notify();
+        }
+    }
+
     fn close_menus(&mut self, cx: &mut Context<Self>) {
         if self.project_menu_open || self.recent_submenu_open {
             self.close_menus_quiet();
@@ -172,6 +191,7 @@ impl AppView {
     }
 
     fn toggle_project_menu(&mut self, cx: &mut Context<Self>) {
+        self.confirm_clear_files = false;
         self.project_menu_open = !self.project_menu_open;
         if !self.project_menu_open {
             self.recent_submenu_open = false;
@@ -198,6 +218,7 @@ impl AppView {
         let _ = store.save();
         self.recent_projects.clear();
         self.close_menus_quiet();
+        self.confirm_clear_files = false;
         self.set_status(StatusKind::Info, "Cleared recent projects.");
         cx.notify();
     }
@@ -230,6 +251,7 @@ impl AppView {
 
     fn handle_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.close_menus_quiet();
+        self.confirm_clear_files = false;
         if paths.is_empty() {
             return;
         }
@@ -257,12 +279,19 @@ impl AppView {
                     return;
                 }
                 this.is_ingesting = false;
+                this.confirm_clear_files = false;
                 let applied = result.and_then(|scanned| {
                     manifest::apply_scanned_paths(&mut this.project_root, &mut this.manifest, scanned)
                         .map_err(|e| format!("{e:#}"))
                 });
                 match applied {
                     Ok(report) => {
+                        if report.added > 0
+                            || report.loaded_manifest_root.is_some()
+                            || report.initialized_root.is_some()
+                        {
+                            this.last_cleared_files = None;
+                        }
                         if let Some(root) = report
                             .loaded_manifest_root
                             .as_ref()
@@ -297,6 +326,8 @@ impl AppView {
     }
 
     fn load_project_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        self.confirm_clear_files = false;
+        self.last_cleared_files = None;
         let dir = manifest::strip_verbatim_prefix(&dir);
         match Manifest::load_or_init(&dir) {
             Ok((mut manifest, existing)) => {
@@ -333,6 +364,7 @@ impl AppView {
 
     fn open_project(&mut self, cx: &mut Context<Self>) {
         self.close_menus_quiet();
+        self.confirm_clear_files = false;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -352,6 +384,7 @@ impl AppView {
 
     fn open_recent_project(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.close_menus_quiet();
+        self.confirm_clear_files = false;
         if !root.is_dir() {
             self.remove_recent_project(&root);
             self.set_status(
@@ -369,6 +402,7 @@ impl AppView {
 
     fn add_files(&mut self, cx: &mut Context<Self>) {
         self.close_menus_quiet();
+        self.confirm_clear_files = false;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -384,6 +418,7 @@ impl AppView {
 
     fn choose_output_folder(&mut self, cx: &mut Context<Self>) {
         self.close_menus_quiet();
+        self.confirm_clear_files = false;
         if self.project_root.is_none() {
             self.set_status(StatusKind::Warning, "Open a project (or drop files) before choosing an output folder.");
             cx.notify();
@@ -416,8 +451,50 @@ impl AppView {
     // ---- list editing -------------------------------------------------------------------
 
     fn after_list_change(&mut self, cx: &mut Context<Self>) {
+        self.confirm_clear_files = false;
+        self.last_cleared_files = None;
         self.refresh_rows();
         self.save_manifest();
+        cx.notify();
+    }
+
+    fn handle_clear_files(&mut self, cx: &mut Context<Self>) {
+        self.close_menus_quiet();
+        if self.manifest.files.is_empty() {
+            self.confirm_clear_files = false;
+            cx.notify();
+            return;
+        }
+        if !self.confirm_clear_files {
+            self.confirm_clear_files = true;
+            cx.notify();
+            return;
+        }
+        self.confirm_clear_files = false;
+        let cleared = std::mem::take(&mut self.manifest.files);
+        let count = cleared.len();
+        self.last_cleared_files = Some(cleared);
+        self.refresh_rows();
+        if self.save_manifest() {
+            let noun = if count == 1 { "file" } else { "files" };
+            self.set_status(StatusKind::Info, format!("Cleared {count} {noun}"));
+        }
+        cx.notify();
+    }
+
+    fn undo_clear_files(&mut self, cx: &mut Context<Self>) {
+        self.close_menus_quiet();
+        self.confirm_clear_files = false;
+        let Some(files) = self.last_cleared_files.take() else {
+            return;
+        };
+        let count = files.len();
+        self.manifest.files = files;
+        self.refresh_rows();
+        if self.save_manifest() {
+            let noun = if count == 1 { "file" } else { "files" };
+            self.set_status(StatusKind::Success, format!("Restored {count} {noun}"));
+        }
         cx.notify();
     }
 
@@ -461,6 +538,7 @@ impl AppView {
 
     fn export(&mut self, cx: &mut Context<Self>) {
         self.close_menus_quiet();
+        self.confirm_clear_files = false;
         if self.is_exporting {
             return;
         }
@@ -808,6 +886,54 @@ impl AppView {
             )
             .child(div().flex_1())
             .child(
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(if self.manifest.files.is_empty() {
+                        div()
+                            .id("clear-files")
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .bg(rgb(PANEL))
+                            .text_color(rgb(MUTED))
+                            .opacity(0.5)
+                            .text_sm()
+                            .child("Clear")
+                    } else if self.confirm_clear_files {
+                        div()
+                            .id("clear-files")
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(RED))
+                            .bg(rgb(0xdc2626))
+                            .text_color(rgb(0xffffff))
+                            .text_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0xef4444)))
+                            .child("Confirm Clear?")
+                            .on_click(cx.listener(|this, _, _, cx| this.handle_clear_files(cx)))
+                    } else {
+                        div()
+                            .id("clear-files")
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(0x7f3944))
+                            .bg(rgb(0x3a2028))
+                            .text_color(rgb(RED))
+                            .text_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x4c2430)).border_color(rgb(RED)))
+                            .child("Clear")
+                            .on_click(cx.listener(|this, _, _, cx| this.handle_clear_files(cx)))
+                    }),
+            )
+            .child(
                 button(
                     "export-bundle",
                     if self.is_exporting { "Exporting…" } else { "Export Bundle" },
@@ -950,7 +1076,7 @@ impl AppView {
             )
     }
 
-    fn render_status_bar(&self) -> impl IntoElement {
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let project: SharedString = match &self.project_root {
             Some(root) => format!("{} · {}", self.manifest.bundle_name, root.display()).into(),
             None => "No project".into(),
@@ -969,9 +1095,34 @@ impl AppView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_color(rgb(self.status_kind.color()))
-                    .child(self.status_message.clone()),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(self.status_kind.color()))
+                            .child(self.status_message.clone()),
+                    )
+                    .when(self.last_cleared_files.is_some(), |el| {
+                        el.child(
+                            div()
+                                .id("undo-clear-files")
+                                .flex_shrink_0()
+                                .px_2()
+                                .py(px(1.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(ACCENT))
+                                .bg(rgb(BG))
+                                .text_color(rgb(ACCENT))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(ACCENT)).text_color(rgb(0xffffff)))
+                                .child("Undo")
+                                .on_click(cx.listener(|this, _, _, cx| this.undo_clear_files(cx))),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -1021,13 +1172,21 @@ impl Render for AppView {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
                 this.handle_paths(paths.paths().to_vec(), cx);
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.cancel_clear_confirm(cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| this.cancel_clear_confirm(cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenProject, _, cx| this.open_project(cx)))
             .on_action(cx.listener(|this, _: &AddFiles, _, cx| this.add_files(cx)))
             .on_action(cx.listener(|this, _: &ExportBundle, _, cx| this.export(cx)))
-            .on_action(cx.listener(|this, _: &DismissMenus, _, cx| this.close_menus(cx)))
+            .on_action(cx.listener(|this, _: &DismissMenus, _, cx| this.dismiss_overlays(cx)))
             .child(self.render_toolbar(cx))
             .child(body)
-            .child(self.render_status_bar())
+            .child(self.render_status_bar(cx))
             .when(self.project_menu_open, |el| {
                 el.child(
                     deferred(

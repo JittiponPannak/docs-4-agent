@@ -35,6 +35,7 @@ fn help_and_version() {
     assert!(help.status.success());
     let stdout = String::from_utf8_lossy(&help.stdout);
     assert!(stdout.contains("docs-4-agent export"));
+    assert!(stdout.contains("docs-4-agent clear"));
     assert!(stdout.contains("--headless"));
 
     let ver = run_cli(&["-V"], None);
@@ -189,9 +190,10 @@ fn failure_cases_return_nonzero() {
     assert!(!bad_fmt.status.success());
     assert!(!bad_fmt.stderr.is_empty());
 
-    // Missing docmerge.json for export, add, list
+    // Missing docmerge.json for export, add, list, clear
     assert!(!run_cli(&["export", root.to_str().unwrap()], None).status.success());
     assert!(!run_cli(&["list", root.to_str().unwrap()], None).status.success());
+    assert!(!run_cli(&["clear", root.to_str().unwrap()], None).status.success());
     fs::write(root.join("a.md"), "hi").unwrap();
     assert!(!run_cli(&["add", "a.md"], Some(root)).status.success());
 
@@ -200,4 +202,28 @@ fn failure_cases_return_nonzero() {
     let empty_exp = run_cli(&["export", root.to_str().unwrap()], None);
     assert!(!empty_exp.status.success());
     assert!(String::from_utf8_lossy(&empty_exp.stderr).contains("empty"));
+}
+
+#[test]
+fn clear_empties_manifest_and_list_shows_empty() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("README.md"), "# Hello\n").unwrap();
+    fs::write(root.join("notes.txt"), "body\n").unwrap();
+
+    assert!(run_cli(&["init", root.to_str().unwrap(), "README.md", "notes.txt"], Some(root))
+        .status
+        .success());
+
+    let clear_out = run_cli(&["clear", root.to_str().unwrap()], None);
+    assert!(
+        clear_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&clear_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&clear_out.stdout).contains("Cleared 2 files"));
+
+    let list_out = run_cli(&["list", root.to_str().unwrap()], None);
+    assert!(list_out.status.success());
+    assert!(String::from_utf8_lossy(&list_out.stdout).contains("(no files in"));
 }
