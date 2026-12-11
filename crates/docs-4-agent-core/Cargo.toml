@@ -1,0 +1,18 @@
+[package]
+name = "docs-4-agent-core"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+
+[dependencies]
+pulldown-cmark = "0.13"
+quick-xml = "0.42"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ignore = "0.4"
+pathdiff = "0.2"
+anyhow = "1"
+
+[dev-dependencies]
+tempfile = "3"

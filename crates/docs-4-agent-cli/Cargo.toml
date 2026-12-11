@@ -1,0 +1,15 @@
+[package]
+name = "docs-4-agent-cli"
+version.workspace = true
+edition.workspace = true
+description = "Headless CLI for merging ordered docs into .docx, .md and .xml bundles for AI agents"
+
+[[bin]]
+name = "docs-4-agent-cli"
+path = "src/main.rs"
+
+[dependencies]
+docs-4-agent-core = { path = "../docs-4-agent-core" }
+
+[dev-dependencies]
+tempfile = "3"

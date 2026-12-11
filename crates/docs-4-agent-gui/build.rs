@@ -1,7 +1,7 @@
 //! Embeds `icon.svg` as Windows resource ID 1 (the icon GPUI and Explorer load).
 
 fn main() {
-    println!("cargo:rerun-if-changed=icon.svg");
+    println!("cargo:rerun-if-changed=../../icon.svg");
 
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
@@ -105,7 +105,7 @@ mod windows {
         let ico_path = out_dir.join("app.ico");
         let rc_path = out_dir.join("app.rc");
 
-        let ico_bytes = build_ico(&manifest_dir.join("icon.svg"));
+        let ico_bytes = build_ico(&manifest_dir.join("../../icon.svg"));
         fs::write(&ico_path, ico_bytes).expect("failed to write app.ico");
 
         // Use forward slashes in the .rc string so rc.exe doesn't interpret backslashes as escapes.

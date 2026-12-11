@@ -1,0 +1,20 @@
+[package]
+name = "docs-4-agent-gui"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+
+[[bin]]
+name = "docs-4-agent"
+path = "src/main.rs"
+
+[dependencies]
+docs-4-agent-core = { path = "../docs-4-agent-core" }
+gpui = "0.2.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+resvg = { version = "0.45", default-features = false }

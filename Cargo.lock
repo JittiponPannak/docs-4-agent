@@ -1387,21 +1387,37 @@ dependencies = [
 ]
 
 [[package]]
-name = "docs-4-agent"
+name = "docs-4-agent-cli"
+version = "1.0.1"
+dependencies = [
+ "docs-4-agent-core",
+ "tempfile",
+]
+
+[[package]]
+name = "docs-4-agent-core"
 version = "1.0.1"
 dependencies = [
  "anyhow",
- "embed-resource",
- "gpui",
  "ignore",
  "pathdiff",
  "pulldown-cmark",
  "quick-xml 0.42.0",
- "resvg",
  "serde",
  "serde_json",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "docs-4-agent-gui"
+version = "1.0.1"
+dependencies = [
+ "docs-4-agent-core",
+ "embed-resource",
+ "gpui",
+ "resvg",
+ "tempfile",
 ]
 
 [[package]]

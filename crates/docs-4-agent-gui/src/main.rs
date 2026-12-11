@@ -33,7 +33,7 @@ fn main() {
     if !cli_args.is_empty() {
         #[cfg(windows)]
         attach_parent_console();
-        let code = docs_4_agent::cli::run(&cli_args);
+        let code = docs_4_agent_core::cli::run(&cli_args);
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
         std::process::exit(code);

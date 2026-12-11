@@ -19,6 +19,10 @@ from xml.sax.saxutils import escape as xml_escape
 
 ROOT = Path(__file__).resolve().parent
 APP_NAME = "docs-4-agent"
+CLI_BIN_NAME = "docs-4-agent-cli"
+GUI_PACKAGE = "docs-4-agent-gui"
+CLI_PACKAGE = "docs-4-agent-cli"
+BIN_MODES = ("gui", "cli", "both")
 TARGET_DIR = ROOT / "target"
 WSL_TARGET_DIR = ROOT / "target-wsl"
 DIST_DIR = ROOT / "dist"
@@ -311,23 +315,28 @@ def read_key() -> str:
 
 # ---- Packaging helpers --------------------------------------------------------------------
 
-def package_windows(bin_path: Path, profile: str) -> Path:
+def package_windows(bin_path: Path, profile: str, bin_name: str = APP_NAME) -> Path:
     out_dir = DIST_DIR / "windows"
     out_dir.mkdir(parents=True, exist_ok=True)
-    dest = out_dir / f"{APP_NAME}.exe"
+    dest = out_dir / f"{bin_name}.exe"
     shutil.copy2(bin_path, dest)
     return dest
 
 
-def package_linux(bin_path: Path, profile: str) -> Path:
+def package_linux(
+    bin_path: Path, profile: str, bin_name: str = APP_NAME, is_gui: bool = True
+) -> Path:
     out_dir = DIST_DIR / "linux"
     out_dir.mkdir(parents=True, exist_ok=True)
-    dest = out_dir / APP_NAME
+    dest = out_dir / bin_name
     shutil.copy2(bin_path, dest)
     try:
         os.chmod(dest, 0o755)
     except OSError:
         pass
+    if not is_gui:
+        return dest
+
     icon_src = ROOT / "icon.svg"
     if icon_src.is_file():
         shutil.copy2(icon_src, out_dir / "icon.svg")
@@ -352,6 +361,7 @@ def package_linux(bin_path: Path, profile: str) -> Path:
         "mkdir -p \"$HOME/.local/bin\" \"$HOME/.local/share/applications\" "
         "\"$HOME/.local/share/icons/hicolor/scalable/apps\"\n"
         f"install -m 755 \"$DIR/{APP_NAME}\" \"$HOME/.local/bin/{APP_NAME}\"\n"
+        f"if [ -f \"$DIR/{CLI_BIN_NAME}\" ]; then install -m 755 \"$DIR/{CLI_BIN_NAME}\" \"$HOME/.local/bin/{CLI_BIN_NAME}\"; fi\n"
         f"if [ -f \"$DIR/icon.svg\" ]; then install -m 644 \"$DIR/icon.svg\" \"$HOME/.local/share/icons/hicolor/scalable/apps/{APP_NAME}.svg\"; fi\n"
         f"install -m 644 \"$DIR/{APP_NAME}.desktop\" \"$HOME/.local/share/applications/{APP_NAME}.desktop\"\n"
         "echo \"Installed docs-4-agent to ~/.local\"\n"
@@ -420,7 +430,20 @@ def build_icns_on_macos(svg_path: Path, icns_path: Path) -> bool:
         return res.returncode == 0 and icns_path.is_file()
 
 
-def package_macos(bin_path: Path, arch_label: str) -> Path:
+def package_macos(
+    bin_path: Path, arch_label: str, bin_name: str = APP_NAME, is_gui: bool = True
+) -> Path:
+    if not is_gui:
+        out_dir = DIST_DIR / f"macos-{arch_label}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dest = out_dir / bin_name
+        shutil.copy2(bin_path, dest)
+        try:
+            os.chmod(dest, 0o755)
+        except OSError:
+            pass
+        return dest
+
     bundle = DIST_DIR / f"macos-{arch_label}" / f"{APP_NAME}.app"
     contents = bundle / "Contents"
     macos_dir = contents / "MacOS"
@@ -503,6 +526,7 @@ class BuildManager:
             ),
         ]
         self.release_mode = True
+        self.bin_mode = "gui"  # "gui" | "cli" | "both"
         self.package_dist = True
         self.linux_via_wsl = self.wsl_ok
         self.cursor = 0
@@ -545,32 +569,63 @@ class BuildManager:
             return True
         return False
 
+    def selected_binaries(self) -> list[tuple[str, str, bool]]:
+        if self.bin_mode == "cli":
+            return [(CLI_PACKAGE, CLI_BIN_NAME, False)]
+        if self.bin_mode == "both":
+            return [(GUI_PACKAGE, APP_NAME, True), (CLI_PACKAGE, CLI_BIN_NAME, False)]
+        return [(GUI_PACKAGE, APP_NAME, True)]
+
+    def bin_mode_label(self) -> str:
+        return {"gui": "GUI + CLI", "cli": "CLI only", "both": "Both"}.get(self.bin_mode, self.bin_mode)
+
+    def cycle_bin_mode(self) -> None:
+        idx = BIN_MODES.index(self.bin_mode) if self.bin_mode in BIN_MODES else 0
+        self.bin_mode = BIN_MODES[(idx + 1) % len(BIN_MODES)]
+
     def build_one(self, p: PlatformSpec) -> tuple[bool, str]:
         profile = "release" if self.release_mode else "debug"
+        binaries = self.selected_binaries()
 
         # Special path: building Linux from Windows via WSL when selected
         if p.os_kind == "linux" and self.host == "windows" and self.linux_via_wsl and self.wsl_ok:
             wsl_root = to_wsl_path(ROOT)
             wsl_target = to_wsl_path(WSL_TARGET_DIR)
             flag = " --release" if self.release_mode else ""
-            cmd_str = f"cd {shlex.quote(wsl_root)} && CARGO_TARGET_DIR={shlex.quote(wsl_target)} cargo build{flag}"
-            print(f"\n{CYAN}==> Building {p.label} via WSL ({profile})...{RST}")
+            pkg_flags = " ".join(f"-p {shlex.quote(pkg)}" for pkg, _, _ in binaries)
+            cmd_str = (
+                f"cd {shlex.quote(wsl_root)} && "
+                f"CARGO_TARGET_DIR={shlex.quote(wsl_target)} cargo build {pkg_flags}{flag}"
+            )
+            print(f"\n{CYAN}==> Building {p.label} ({self.bin_mode_label()}) via WSL ({profile})...{RST}")
             print(f"{DIM}$ wsl bash -lc {shlex.quote(cmd_str)}{RST}\n")
             res = subprocess.run(["wsl", "bash", "-lc", cmd_str])
             if res.returncode != 0:
                 return False, f"{p.label}: WSL cargo build failed (exit {res.returncode})"
-            bin_path = WSL_TARGET_DIR / profile / APP_NAME
-            if self.package_dist and bin_path.is_file():
-                out = package_linux(bin_path, profile)
-                return True, f"{p.label}: built & packaged -> {out}"
-            return True, f"{p.label}: built -> {bin_path}"
+            built_paths = [WSL_TARGET_DIR / profile / bin_name for _, bin_name, _ in binaries]
+            if self.package_dist:
+                packaged: list[Path] = []
+                for (_, bin_name, is_gui), bin_path in zip(binaries, built_paths):
+                    if bin_path.is_file():
+                        dest = package_linux(bin_path, profile, bin_name=bin_name, is_gui=is_gui)
+                        if dest not in packaged:
+                            packaged.append(dest)
+                if packaged:
+                    return True, f"{p.label}: built & packaged -> {', '.join(str(x) for x in packaged)}"
+            return True, f"{p.label}: built -> {', '.join(str(x) for x in built_paths)}"
 
         # Guard for macOS from non-macOS host (GPUI's build.rs calls xcrun metal)
         if p.os_kind == "macos" and self.host != "macos":
-            msg = (
-                f"{p.label}: GPUI compiles Metal shaders via macOS `xcrun` and links Apple frameworks; "
-                "run this build manager on macOS (Xcode CLI tools) to compile the macOS binary."
-            )
+            if any(is_gui for _, _, is_gui in binaries):
+                msg = (
+                    f"{p.label}: GPUI compiles Metal shaders via macOS `xcrun` and links Apple frameworks; "
+                    "run this build manager on macOS (Xcode CLI tools) to compile the macOS binary."
+                )
+            else:
+                msg = (
+                    f"{p.label}: cross-compiling for macOS requires the macOS Apple SDK/linker; "
+                    "run this build manager on macOS (Xcode CLI tools) to compile the macOS binary."
+                )
             print(f"\n{YELLOW}[SKIP] {msg}{RST}")
             return False, msg
 
@@ -579,6 +634,8 @@ class BuildManager:
             return False, "cargo executable not found in PATH"
 
         cmd = [cargo, "build"]
+        for pkg, _, _ in binaries:
+            cmd.extend(["-p", pkg])
         if self.release_mode:
             cmd.append("--release")
         use_triple_flag = not self.is_native_target(p)
@@ -591,32 +648,38 @@ class BuildManager:
                     self.installed = installed_rust_targets()
             cmd.extend(["--target", p.triple])
 
-        print(f"\n{CYAN}==> Building {p.label} ({profile})...{RST}")
+        print(f"\n{CYAN}==> Building {p.label} ({self.bin_mode_label()}, {profile})...{RST}")
         print(f"{DIM}$ {' '.join(cmd)}{RST}\n")
         res = subprocess.run(cmd, cwd=ROOT)
         if res.returncode != 0:
             return False, f"{p.label}: cargo build failed (exit {res.returncode})"
 
-        bin_name = f"{APP_NAME}.exe" if p.os_kind == "windows" else APP_NAME
-        bin_path = (
-            TARGET_DIR / p.triple / profile / bin_name
-            if use_triple_flag
-            else TARGET_DIR / profile / bin_name
-        )
+        built_paths: list[Path] = []
+        packaged: list[Path] = []
+        for _, bin_name, is_gui in binaries:
+            exe_name = f"{bin_name}.exe" if p.os_kind == "windows" else bin_name
+            bin_path = (
+                TARGET_DIR / p.triple / profile / exe_name
+                if use_triple_flag
+                else TARGET_DIR / profile / exe_name
+            )
+            built_paths.append(bin_path)
+            if self.package_dist and bin_path.is_file():
+                if p.os_kind == "windows":
+                    dest = package_windows(bin_path, profile, bin_name=bin_name)
+                elif p.os_kind == "linux":
+                    dest = package_linux(bin_path, profile, bin_name=bin_name, is_gui=is_gui)
+                elif p.os_kind == "macos":
+                    arch_label = "arm64" if "aarch64" in p.triple else "x64"
+                    dest = package_macos(bin_path, arch_label, bin_name=bin_name, is_gui=is_gui)
+                else:
+                    continue
+                if dest not in packaged:
+                    packaged.append(dest)
 
-        if self.package_dist and bin_path.is_file():
-            if p.os_kind == "windows":
-                dest = package_windows(bin_path, profile)
-                return True, f"{p.label}: built & packaged -> {dest}"
-            if p.os_kind == "linux":
-                dest = package_linux(bin_path, profile)
-                return True, f"{p.label}: built & packaged -> {dest}"
-            if p.os_kind == "macos":
-                arch_label = "arm64" if "aarch64" in p.triple else "x64"
-                dest = package_macos(bin_path, arch_label)
-                return True, f"{p.label}: built & packaged -> {dest}"
-
-        return True, f"{p.label}: built -> {bin_path}"
+        if packaged:
+            return True, f"{p.label}: built & packaged -> {', '.join(str(x) for x in packaged)}"
+        return True, f"{p.label}: built -> {', '.join(str(x) for x in built_paths)}"
 
     def run_builds(self, interactive: bool = True) -> bool:
         selected = [p for p in self.platforms if p.enabled]
@@ -660,8 +723,8 @@ class BuildManager:
         if interactive:
             leave_tui_mode()
             clear_normal_screen()
-        print(f"{CYAN}==> Running `cargo test`...{RST}\n")
-        res = subprocess.run([cargo, "test"], cwd=ROOT)
+        print(f"{CYAN}==> Running `cargo test --workspace`...{RST}\n")
+        res = subprocess.run([cargo, "test", "--workspace"], cwd=ROOT)
         ok = res.returncode == 0
         self.last_status = "All tests passed." if ok else f"Tests failed (exit {res.returncode})."
         self.last_status_color = GREEN if ok else RED
@@ -725,6 +788,7 @@ class BuildManager:
     def menu_items(self) -> list[tuple[str, object]]:
         items: list[tuple[str, object]] = [("platform", p) for p in self.platforms]
         items.append(("opt_profile", None))
+        items.append(("opt_bin", None))
         items.append(("opt_package", None))
         if self.host == "windows" and self.wsl_ok:
             items.append(("opt_wsl", None))
@@ -765,6 +829,10 @@ class BuildManager:
                 val = f"{GREEN}release{RST}" if self.release_mode else f"{YELLOW}debug{RST}"
                 lbl = f"{REVERSE}Build Profile{RST}" if sel else "Build Profile"
                 lines.append(f"  {ptr}    {lbl:<28} [{val}]  {DIM}(p to toggle){RST}")
+            elif kind == "opt_bin":
+                val = f"{CYAN}{self.bin_mode_label()}{RST}"
+                lbl = f"{REVERSE}Target Binaries{RST}" if sel else "Target Binaries"
+                lines.append(f"  {ptr}    {lbl:<28} [{val}]  {DIM}(m to cycle){RST}")
             elif kind == "opt_package":
                 val = f"{GREEN}ON{RST}" if self.package_dist else f"{DIM}OFF{RST}"
                 lbl = f"{REVERSE}Package into dist/{RST}" if sel else "Package into dist/"
@@ -783,7 +851,11 @@ class BuildManager:
                 )
                 lines.append(f"  {ptr} [b] {lbl}")
             elif kind == "act_test":
-                lbl = f"{REVERSE} Run Tests (cargo test) {RST}" if sel else "Run Tests (cargo test)"
+                lbl = (
+                    f"{REVERSE} Run Tests (cargo test --workspace) {RST}"
+                    if sel
+                    else "Run Tests (cargo test --workspace)"
+                )
                 lines.append(f"  {ptr} [t] {lbl}")
             elif kind == "act_clean":
                 lbl = (
@@ -805,7 +877,7 @@ class BuildManager:
 
         lines.append("")
         lines.append(
-            f"  {DIM}Keys: Up/Down or j/k move | Space/Enter toggle or run | b build | c clean | r refresh | q quit{RST}"
+            f"  {DIM}Keys: Up/Down or j/k move | Space/Enter toggle or run | m target | b build | c clean | r refresh | q quit{RST}"
         )
         lines.append("")
         if self.confirm_clean:
@@ -831,6 +903,8 @@ class BuildManager:
             p.enabled = not p.enabled
         elif kind == "opt_profile":
             self.release_mode = not self.release_mode
+        elif kind == "opt_bin":
+            self.cycle_bin_mode()
         elif kind == "opt_package":
             self.package_dist = not self.package_dist
         elif kind == "opt_wsl":
@@ -891,6 +965,9 @@ class BuildManager:
                 elif key == "p":
                     self.release_mode = not self.release_mode
                     dirty = True
+                elif key == "m":
+                    self.cycle_bin_mode()
+                    dirty = True
                 elif key == "r":
                     self.refresh_sizes()
                     self.last_status = "Refreshed directory sizes."
@@ -925,6 +1002,17 @@ def parse_args() -> argparse.Namespace:
         "--platforms",
         help="Comma-separated platforms: windows,linux,macos-arm64,macos-x64",
     )
+    parser.add_argument(
+        "--bin",
+        choices=BIN_MODES,
+        default=None,
+        help="Target binary mode: gui (GUI+CLI), cli (CLI-only), or both",
+    )
+    parser.add_argument(
+        "--cli-only",
+        action="store_true",
+        help="Shortcut for --bin cli (build standalone docs-4-agent-cli)",
+    )
     parser.add_argument("--debug", action="store_true", help="Build in debug profile instead of release")
     parser.add_argument("--no-package", action="store_true", help="Skip copying outputs into dist/")
     return parser.parse_args()
@@ -932,7 +1020,14 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    if args.cli_only and args.bin and args.bin != "cli":
+        print("Error: --cli-only cannot be combined with --bin gui or --bin both.", file=sys.stderr)
+        return 2
     mgr = BuildManager()
+    if args.cli_only:
+        mgr.bin_mode = "cli"
+    elif args.bin:
+        mgr.bin_mode = args.bin
     if args.debug:
         mgr.release_mode = False
     if args.no_package:

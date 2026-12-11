@@ -8,9 +8,9 @@ use gpui::{
     ImageFormat, IntoElement, PathPromptOptions, Render, SharedString, Stateful, Window,
 };
 
-use docs_4_agent::export::run_export;
-use docs_4_agent::manifest::{self, ExportFormat, Manifest, MANIFEST_FILENAME};
-use docs_4_agent::merger::{self, FileRowInfo};
+use docs_4_agent_core::export::run_export;
+use docs_4_agent_core::manifest::{self, ExportFormat, Manifest, MANIFEST_FILENAME};
+use docs_4_agent_core::merger::{self, FileRowInfo};
 use crate::{AddFiles, ExportBundle, OpenProject};
 
 const BG: u32 = 0x1b1d26;
@@ -135,7 +135,7 @@ impl AppView {
         window.focus(&focus_handle);
         let app_icon = Arc::new(Image::from_bytes(
             ImageFormat::Svg,
-            include_bytes!("../icon.svg").to_vec(),
+            include_bytes!("../../../icon.svg").to_vec(),
         ));
         AppView {
             project_root: None,

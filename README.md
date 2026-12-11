@@ -51,7 +51,9 @@ Dropping a `docmerge.json` onto the window loads it and sets its folder as the p
 
 ## CLI Usage
 
-Running `docs-4-agent` with no arguments launches the GUI. Passing arguments runs headlessly without initializing a window:
+`docs-4-agent` is the combined GUI + CLI binary: running it with no arguments launches the GUI, and passing arguments runs headlessly without initializing a window.
+
+If you only need headless automation (or want a lightweight executable with zero GPUI/graphics dependencies and a native console subsystem on Windows), use the standalone `docs-4-agent-cli` binary instead (running `docs-4-agent-cli` with no arguments prints usage help):
 
 ```sh
 # Initialize docmerge.json and add files or folders
@@ -59,8 +61,8 @@ docs-4-agent init . README.md docs/
 docs-4-agent add CHANGELOG.md --project ./my-project
 docs-4-agent list ./my-project
 
-# Export using docmerge.json (or pass a direct path to docmerge.json)
-docs-4-agent export ./my-project
+# Or use the standalone CLI binary directly
+docs-4-agent-cli export ./my-project
 docs-4-agent --headless ./my-project/docmerge.json -f md,xml -o ./out -n agent-pack
 
 # In-memory export overrides (do not modify docmerge.json)
@@ -92,7 +94,7 @@ Flags for `export` / `--headless`: `-f, --formats <csv>` (`docx,md,xml`), `-o, -
 
 ### Interactive TUI Build Manager
 
-Use the stdlib-only Python TUI build manager to toggle target platforms, switch between `release` and `debug`, package builds into `dist/`, run tests, or run `cargo clean`:
+Use the stdlib-only Python TUI build manager to toggle target platforms, switch between `release` and `debug`, choose which workspace binaries to build (`GUI + CLI`, `CLI only`, or `Both`), package builds into `dist/`, run tests, or run `cargo clean`:
 
 * **Windows:** `build.bat` (or `python build.py`)
 * **macOS / Linux:** `./build.sh` (or `python3 build.py`)
@@ -101,22 +103,29 @@ Non-interactive CLI flags are also supported for scripting:
 
 ```sh
 python3 build.py --build --platforms windows,linux
+python3 build.py --build --cli-only
+python3 build.py --build --bin both
 python3 build.py --test
 python3 build.py --clean       # or --clean-all to also remove dist/
 ```
 
 ### Cargo Directly
 
+The repository is structured as a 3-crate Cargo workspace (`docs-4-agent-core`, `docs-4-agent-cli`, and `docs-4-agent-gui`):
+
 ```sh
-cargo run --release
-cargo test
+cargo run -p docs-4-agent-gui --release
+cargo build -p docs-4-agent-cli --release
+cargo build --workspace
+cargo test --workspace
 ```
 
 ### Platform Notes
 
-* **Windows:** Requires the MSVC toolchain and Windows SDK (`fxc.exe`). Embeds `icon.svg` as the `.exe` icon and runs without a console window.
-* **Linux:** Requires GPUI's system dev libraries (X11/Wayland, `libxkbcommon`, `fontconfig`, `freetype`, Vulkan). `build.py` packages the binary with a `.desktop` entry, `icon.svg`, and `install.sh` under `dist/linux/` (and can optionally invoke WSL Cargo on Windows).
-* **macOS:** GPUI compiles Metal shaders via Apple's `xcrun`, so macOS binaries must be built on macOS with Xcode Command Line Tools installed. `build.py` packages `dist/macos-<arch>/docs-4-agent.app` with an `.icns` icon generated from `icon.svg`.
+* **Standalone CLI (`docs-4-agent-cli`):** Builds with zero GPUI or graphics system dependencies on all platforms and uses the native console subsystem on Windows.
+* **Windows (`docs-4-agent`):** Requires the MSVC toolchain and Windows SDK (`fxc.exe`). Embeds `icon.svg` as the `.exe` icon and runs without a console window (attaching to the parent console when CLI flags are passed).
+* **Linux (`docs-4-agent`):** Requires GPUI's system dev libraries (X11/Wayland, `libxkbcommon`, `fontconfig`, `freetype`, Vulkan). `build.py` packages the binary with a `.desktop` entry, `icon.svg`, and `install.sh` under `dist/linux/` (and can optionally invoke WSL Cargo on Windows).
+* **macOS (`docs-4-agent`):** GPUI compiles Metal shaders via Apple's `xcrun`, so macOS GUI binaries must be built on macOS with Xcode Command Line Tools installed. `build.py` packages `dist/macos-<arch>/docs-4-agent.app` with an `.icns` icon generated from `icon.svg`.
 
 ## AI Notice
 
