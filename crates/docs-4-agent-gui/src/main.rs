@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::ui::AppView;
 
-actions!(docs_4_agent, [Quit, OpenProject, AddFiles, ExportBundle]);
+actions!(docs_4_agent, [Quit, OpenProject, AddFiles, ExportBundle, DismissMenus]);
 
 #[cfg(windows)]
 fn attach_parent_console() {
@@ -49,6 +49,7 @@ fn main() {
             KeyBinding::new("cmd-shift-o", AddFiles, None),
             KeyBinding::new("ctrl-e", ExportBundle, None),
             KeyBinding::new("cmd-e", ExportBundle, None),
+            KeyBinding::new("escape", DismissMenus, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx| {

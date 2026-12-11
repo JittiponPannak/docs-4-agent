@@ -1,17 +1,19 @@
 //! Pure GPUI view: toolbar, drop zone, reorderable file list and status bar.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    div, img, prelude::*, px, rgb, rgba, Context, ElementId, ExternalPaths, FocusHandle, Image,
-    ImageFormat, IntoElement, PathPromptOptions, Render, SharedString, Stateful, Window,
+    anchored, deferred, div, img, prelude::*, px, relative, rgb, rgba, Context, Corner, ElementId,
+    ExternalPaths, FocusHandle, Image, ImageFormat, IntoElement, MouseButton, PathPromptOptions,
+    Render, SharedString, Stateful, Window,
 };
 
 use docs_4_agent_core::export::run_export;
 use docs_4_agent_core::manifest::{self, ExportFormat, Manifest, MANIFEST_FILENAME};
 use docs_4_agent_core::merger::{self, FileRowInfo};
-use crate::{AddFiles, ExportBundle, OpenProject};
+use docs_4_agent_core::recent::{RecentProject, RecentProjects};
+use crate::{AddFiles, DismissMenus, ExportBundle, OpenProject};
 
 const BG: u32 = 0x1b1d26;
 const PANEL: u32 = 0x252837;
@@ -76,6 +78,9 @@ pub struct AppView {
     is_exporting: bool,
     is_ingesting: bool,
     ingest_generation: u64,
+    project_menu_open: bool,
+    recent_submenu_open: bool,
+    recent_projects: Vec<RecentProject>,
     focus_handle: FocusHandle,
     app_icon: Arc<Image>,
 }
@@ -146,9 +151,55 @@ impl AppView {
             is_exporting: false,
             is_ingesting: false,
             ingest_generation: 0,
+            project_menu_open: false,
+            recent_submenu_open: false,
+            recent_projects: RecentProjects::load().entries,
             focus_handle,
             app_icon,
         }
+    }
+
+    fn close_menus_quiet(&mut self) {
+        self.project_menu_open = false;
+        self.recent_submenu_open = false;
+    }
+
+    fn close_menus(&mut self, cx: &mut Context<Self>) {
+        if self.project_menu_open || self.recent_submenu_open {
+            self.close_menus_quiet();
+            cx.notify();
+        }
+    }
+
+    fn toggle_project_menu(&mut self, cx: &mut Context<Self>) {
+        self.project_menu_open = !self.project_menu_open;
+        if !self.project_menu_open {
+            self.recent_submenu_open = false;
+        }
+        cx.notify();
+    }
+
+    fn record_recent_project(&mut self, root: &Path, bundle_name: &str) {
+        let mut store = RecentProjects::load();
+        store.record(root, bundle_name);
+        let _ = store.save();
+        self.recent_projects = store.entries;
+    }
+
+    fn remove_recent_project(&mut self, root: &Path) {
+        let mut store = RecentProjects::load();
+        store.remove(root);
+        let _ = store.save();
+        self.recent_projects = store.entries;
+    }
+
+    fn clear_recent_projects(&mut self, cx: &mut Context<Self>) {
+        let store = RecentProjects::default();
+        let _ = store.save();
+        self.recent_projects.clear();
+        self.close_menus_quiet();
+        self.set_status(StatusKind::Info, "Cleared recent projects.");
+        cx.notify();
     }
 
     fn set_status(&mut self, kind: StatusKind, message: impl Into<SharedString>) {
@@ -178,6 +229,7 @@ impl AppView {
     // ---- ingestion ----------------------------------------------------------------------
 
     fn handle_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.close_menus_quiet();
         if paths.is_empty() {
             return;
         }
@@ -211,6 +263,15 @@ impl AppView {
                 });
                 match applied {
                     Ok(report) => {
+                        if let Some(root) = report
+                            .loaded_manifest_root
+                            .as_ref()
+                            .or(report.initialized_root.as_ref())
+                            .cloned()
+                        {
+                            let bundle_name = this.manifest.bundle_name.clone();
+                            this.record_recent_project(&root, &bundle_name);
+                        }
                         this.refresh_rows();
                         let mut msg = report.summary();
                         if let Some(r) = &report.initialized_root {
@@ -235,7 +296,43 @@ impl AppView {
         .detach();
     }
 
+    fn load_project_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let dir = manifest::strip_verbatim_prefix(&dir);
+        match Manifest::load_or_init(&dir) {
+            Ok((mut manifest, existing)) => {
+                self.ingest_generation = self.ingest_generation.wrapping_add(1);
+                self.is_ingesting = false;
+                if !existing && self.project_root.is_none() {
+                    manifest.formats = self.manifest.formats.clone();
+                    manifest.include_file_index = self.manifest.include_file_index;
+                    manifest.strip_html_images = self.manifest.strip_html_images;
+                }
+                let count = manifest.files.len();
+                let bundle_name = manifest.bundle_name.clone();
+                self.manifest = manifest;
+                self.project_root = Some(dir.clone());
+                if existing {
+                    self.record_recent_project(&dir, &bundle_name);
+                    self.set_status(
+                        StatusKind::Success,
+                        format!("Loaded {MANIFEST_FILENAME} ({count} files) from {}", dir.display()),
+                    );
+                } else if self.save_manifest() {
+                    self.record_recent_project(&dir, &bundle_name);
+                    self.set_status(
+                        StatusKind::Success,
+                        format!("Initialized new project in {}", dir.display()),
+                    );
+                }
+                self.refresh_rows();
+            }
+            Err(e) => self.set_status(StatusKind::Error, format!("Open failed: {e:#}")),
+        }
+        cx.notify();
+    }
+
     fn open_project(&mut self, cx: &mut Context<Self>) {
+        self.close_menus_quiet();
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -246,42 +343,32 @@ impl AppView {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(dir) = paths.into_iter().next() else { return };
             this.update(cx, |this, cx| {
-                let dir = manifest::strip_verbatim_prefix(&dir);
-                match Manifest::load_or_init(&dir) {
-                    Ok((mut manifest, existing)) => {
-                        this.ingest_generation = this.ingest_generation.wrapping_add(1);
-                        this.is_ingesting = false;
-                        if !existing && this.project_root.is_none() {
-                            manifest.formats = this.manifest.formats.clone();
-                            manifest.include_file_index = this.manifest.include_file_index;
-                            manifest.strip_html_images = this.manifest.strip_html_images;
-                        }
-                        let count = manifest.files.len();
-                        this.manifest = manifest;
-                        this.project_root = Some(dir.clone());
-                        if existing {
-                            this.set_status(
-                                StatusKind::Success,
-                                format!("Loaded {MANIFEST_FILENAME} ({count} files) from {}", dir.display()),
-                            );
-                        } else if this.save_manifest() {
-                            this.set_status(
-                                StatusKind::Success,
-                                format!("Initialized new project in {}", dir.display()),
-                            );
-                        }
-                        this.refresh_rows();
-                    }
-                    Err(e) => this.set_status(StatusKind::Error, format!("Open failed: {e:#}")),
-                }
-                cx.notify();
+                this.load_project_dir(dir, cx);
             })
             .ok();
         })
         .detach();
     }
 
+    fn open_recent_project(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.close_menus_quiet();
+        if !root.is_dir() {
+            self.remove_recent_project(&root);
+            self.set_status(
+                StatusKind::Warning,
+                format!(
+                    "Project folder not found: {} (removed from recent projects)",
+                    root.display()
+                ),
+            );
+            cx.notify();
+            return;
+        }
+        self.load_project_dir(root, cx);
+    }
+
     fn add_files(&mut self, cx: &mut Context<Self>) {
+        self.close_menus_quiet();
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -296,6 +383,7 @@ impl AppView {
     }
 
     fn choose_output_folder(&mut self, cx: &mut Context<Self>) {
+        self.close_menus_quiet();
         if self.project_root.is_none() {
             self.set_status(StatusKind::Warning, "Open a project (or drop files) before choosing an output folder.");
             cx.notify();
@@ -372,6 +460,7 @@ impl AppView {
     // ---- export -------------------------------------------------------------------------
 
     fn export(&mut self, cx: &mut Context<Self>) {
+        self.close_menus_quiet();
         if self.is_exporting {
             return;
         }
@@ -431,6 +520,207 @@ impl AppView {
 
     // ---- rendering ----------------------------------------------------------------------
 
+    fn render_project_dropdown(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "macos")]
+        let (open_hint, add_hint) = ("⌘O", "⇧⌘O");
+        #[cfg(not(target_os = "macos"))]
+        let (open_hint, add_hint) = ("Ctrl+O", "Ctrl+Shift+O");
+
+        let menu_item = |id: &'static str, label: &'static str, hint: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .px_3()
+                .py_1()
+                .text_sm()
+                .text_color(rgb(TEXT))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(PANEL_HOVER)))
+                .child(label)
+                .child(div().text_xs().text_color(rgb(MUTED)).child(hint))
+        };
+
+        div()
+            .id("project-dropdown")
+            .w(px(248.))
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(PANEL))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                menu_item("menu-open-project", "Open Project Folder…", open_hint)
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if *hovered && this.recent_submenu_open {
+                            this.recent_submenu_open = false;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_project(cx))),
+            )
+            .child(
+                menu_item("menu-add-files", "Add Files…", add_hint)
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if *hovered && this.recent_submenu_open {
+                            this.recent_submenu_open = false;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.add_files(cx))),
+            )
+            .child(div().my_1().h(px(1.)).bg(rgb(BORDER)))
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        div()
+                            .id("menu-recent-projects")
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .px_3()
+                            .py_1()
+                            .text_sm()
+                            .text_color(rgb(TEXT))
+                            .bg(rgb(if self.recent_submenu_open { PANEL_HOVER } else { PANEL }))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(PANEL_HOVER)))
+                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                if *hovered && !this.recent_submenu_open {
+                                    this.recent_submenu_open = true;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.recent_submenu_open = !this.recent_submenu_open;
+                                cx.notify();
+                            }))
+                            .child("Recently Opened Projects")
+                            .child(div().text_xs().text_color(rgb(MUTED)).child("▸")),
+                    )
+                    .when(self.recent_submenu_open, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(relative(1.))
+                                .pl_1()
+                                .child(
+                                    anchored()
+                                        .anchor(Corner::TopLeft)
+                                        .snap_to_window_with_margin(px(8.))
+                                        .child(self.render_recent_submenu(cx)),
+                                ),
+                        )
+                    }),
+            )
+    }
+
+    fn render_recent_submenu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut container = div()
+            .id("recent-projects-submenu")
+            .w(px(320.))
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(PANEL))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        if self.recent_projects.is_empty() {
+            container = container.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("No recent projects"),
+            );
+            return container;
+        }
+
+        let rows: Vec<_> = self
+            .recent_projects
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let exists = entry.root.is_dir();
+                let root = entry.root.clone();
+                let name: SharedString = entry.bundle_name.clone().into();
+                let path_label: SharedString = entry.root.display().to_string().into();
+                div()
+                    .id(("recent-proj", idx))
+                    .flex()
+                    .flex_col()
+                    .px_3()
+                    .py_1()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(PANEL_HOVER)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_recent_project(root.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(rgb(if exists { TEXT } else { MUTED }))
+                                    .child(name),
+                            )
+                            .when(!exists, |el| {
+                                el.child(div().text_xs().text_color(rgb(MUTED)).child("Missing"))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(path_label),
+                    )
+            })
+            .collect();
+
+        container
+            .child(
+                div()
+                    .id("recent-projects-scroll")
+                    .max_h(px(340.))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(div().my_1().h(px(1.)).bg(rgb(BORDER)))
+            .child(
+                div()
+                    .id("clear-recent-projects")
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(RED))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(PANEL_HOVER)))
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_recent_projects(cx)))
+                    .child("Clear Recent Projects"),
+            )
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut pills = div().flex().gap_1().items_center();
         for format in ExportFormat::ALL {
@@ -453,6 +743,21 @@ impl AppView {
             );
         }
 
+        let project_btn = div()
+            .id("project-menu-btn")
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if self.project_menu_open { ACCENT } else { BORDER }))
+            .bg(rgb(if self.project_menu_open { PANEL_HOVER } else { PANEL }))
+            .text_color(rgb(TEXT))
+            .text_sm()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(PANEL_HOVER)))
+            .child("Project ▾")
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_project_menu(cx)));
+
         div()
             .flex()
             .flex_wrap()
@@ -464,12 +769,27 @@ impl AppView {
             .border_color(rgb(BORDER))
             .child(img(self.app_icon.clone()).size(px(26.)).rounded_md())
             .child(
-                button("open-project", "Open Project Folder", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_project(cx))),
-            )
-            .child(
-                button("add-files", "Add Files", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.add_files(cx))),
+                div()
+                    .relative()
+                    .child(project_btn)
+                    .when(self.project_menu_open, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(relative(1.))
+                                .left_0()
+                                .pt_1()
+                                .child(
+                                    deferred(
+                                        anchored()
+                                            .anchor(Corner::TopLeft)
+                                            .snap_to_window_with_margin(px(8.))
+                                            .child(self.render_project_dropdown(cx)),
+                                    )
+                                    .with_priority(2),
+                                ),
+                        )
+                    }),
             )
             .child(div().w(px(1.)).h(px(20.)).bg(rgb(BORDER)))
             .child(pills)
@@ -686,6 +1006,7 @@ impl Render for AppView {
 
         div()
             .id("root")
+            .relative()
             .group("root-drop")
             .key_context("DocsApp")
             .track_focus(&self.focus_handle)
@@ -703,9 +1024,31 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &OpenProject, _, cx| this.open_project(cx)))
             .on_action(cx.listener(|this, _: &AddFiles, _, cx| this.add_files(cx)))
             .on_action(cx.listener(|this, _: &ExportBundle, _, cx| this.export(cx)))
+            .on_action(cx.listener(|this, _: &DismissMenus, _, cx| this.close_menus(cx)))
             .child(self.render_toolbar(cx))
             .child(body)
             .child(self.render_status_bar())
+            .when(self.project_menu_open, |el| {
+                el.child(
+                    deferred(
+                        div()
+                            .id("project-menu-backdrop")
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .occlude()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.close_menus(cx)),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, _, _, cx| this.close_menus(cx)),
+                            ),
+                    )
+                    .with_priority(1),
+                )
+            })
             .child(
                 div()
                     .invisible()

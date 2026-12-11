@@ -6,3 +6,4 @@ pub mod export_docx;
 pub mod export_text;
 pub mod manifest;
 pub mod merger;
+pub mod recent;
