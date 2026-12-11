@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::export::run_export;
 use crate::manifest::{
-    ingest_paths, strip_verbatim_prefix, ExportFormat, Manifest, MANIFEST_FILENAME,
+    ingest_paths, is_valid_utf8_text_file, strip_verbatim_prefix, ExportFormat, Manifest,
+    MANIFEST_FILENAME,
 };
 use crate::merger::{format_human_size, inspect_manifest_files};
 
@@ -393,6 +394,72 @@ fn exec_export<W1: Write, W2: Write>(
     Ok(())
 }
 
+fn is_manifest_file(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .file_name()
+            .map(|n| n.to_string_lossy().eq_ignore_ascii_case(MANIFEST_FILENAME))
+            .unwrap_or(false)
+}
+
+fn ingest_cli_paths<W1: Write>(
+    root: &Path,
+    manifest: &mut Manifest,
+    paths: &[PathBuf],
+    out: &mut W1,
+) -> Result<(), String> {
+    let mut valid_paths = Vec::new();
+    let mut errors = Vec::new();
+
+    for p in paths {
+        if !p.exists() {
+            errors.push(format!("path does not exist: {}", p.display()));
+        } else if is_manifest_file(p) {
+            errors.push(format!(
+                "cannot add {} as an input file (use --project to select a project): {}",
+                MANIFEST_FILENAME,
+                p.display()
+            ));
+        } else if p.is_dir() {
+            valid_paths.push(p.clone());
+        } else if p.is_file() {
+            match is_valid_utf8_text_file(p) {
+                Ok(true) => valid_paths.push(p.clone()),
+                Ok(false) => {
+                    errors.push(format!("cannot add binary or non-UTF-8 file: {}", p.display()))
+                }
+                Err(e) => errors.push(format!("unreadable file {}: {e:#}", p.display())),
+            }
+        } else {
+            errors.push(format!("unreadable or unsupported path: {}", p.display()));
+        }
+    }
+
+    if !valid_paths.is_empty() {
+        let mut opt_root = Some(root.to_path_buf());
+        let report = ingest_paths(&mut opt_root, manifest, &valid_paths)
+            .map_err(|e| format!("{e:#}"))?;
+        let _ = writeln!(out, "{}", report.summary());
+        if report.skipped_binary > 0 {
+            errors.push(format!(
+                "skipped {} binary/non-UTF-8 file(s)",
+                report.skipped_binary
+            ));
+        }
+        if report.skipped_unreadable > 0 {
+            errors.push(format!(
+                "skipped {} unreadable path(s)",
+                report.skipped_unreadable
+            ));
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(errors.join("\nerror: "));
+    }
+    Ok(())
+}
+
 fn exec_init<W1: Write>(
     dir: PathBuf,
     paths: Vec<PathBuf>,
@@ -420,10 +487,7 @@ fn exec_init<W1: Write>(
     }
 
     if !paths.is_empty() {
-        let mut opt_root = Some(root);
-        let report = ingest_paths(&mut opt_root, &mut manifest, &paths)
-            .map_err(|e| format!("{e:#}"))?;
-        let _ = writeln!(out, "{}", report.summary());
+        ingest_cli_paths(&root, &mut manifest, &paths, out)?;
     }
     Ok(())
 }
@@ -435,11 +499,7 @@ fn exec_add<W1: Write>(
 ) -> Result<(), String> {
     let (root, manifest_path) = resolve_manifest_path(&project)?;
     let mut manifest = Manifest::load(&manifest_path).map_err(|e| format!("{e:#}"))?;
-    let mut opt_root = Some(root);
-    let report =
-        ingest_paths(&mut opt_root, &mut manifest, &paths).map_err(|e| format!("{e:#}"))?;
-    let _ = writeln!(out, "{}", report.summary());
-    Ok(())
+    ingest_cli_paths(&root, &mut manifest, &paths, out)
 }
 
 fn exec_list<W1: Write>(path: PathBuf, out: &mut W1) -> Result<(), String> {
@@ -703,5 +763,102 @@ mod tests {
         let md = fs::read_to_string(out_dir.join("override-name.md")).unwrap();
         assert!(!md.contains("Bundled Files"));
         assert!(md.contains("<img src=\"a.png\"/>"));
+    }
+
+    #[test]
+    fn init_and_add_return_nonzero_for_missing_and_binary_paths() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("good.md"), "# Good").unwrap();
+        fs::write(root.join("bin.dat"), [0u8, 159, 146, 150]).unwrap();
+
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_with_io(
+            &s(&[
+                "init",
+                root.to_str().unwrap(),
+                root.join("missing.md").to_str().unwrap(),
+            ]),
+            &mut out,
+            &mut err,
+        );
+        assert_ne!(code, 0);
+        assert!(String::from_utf8_lossy(&err).contains("path does not exist"));
+
+        out.clear();
+        err.clear();
+        let code = run_with_io(
+            &s(&[
+                "add",
+                "--project",
+                root.to_str().unwrap(),
+                root.join("bin.dat").to_str().unwrap(),
+            ]),
+            &mut out,
+            &mut err,
+        );
+        assert_ne!(code, 0);
+        assert!(String::from_utf8_lossy(&err).contains("binary or non-UTF-8"));
+
+        out.clear();
+        err.clear();
+        let code = run_with_io(
+            &s(&[
+                "add",
+                "--project",
+                root.to_str().unwrap(),
+                root.join("good.md").to_str().unwrap(),
+                root.join("also_missing.md").to_str().unwrap(),
+            ]),
+            &mut out,
+            &mut err,
+        );
+        assert_ne!(code, 0);
+        assert!(String::from_utf8_lossy(&err).contains("path does not exist"));
+        let manifest = Manifest::load(&root.join(MANIFEST_FILENAME)).unwrap();
+        assert_eq!(manifest.files, vec!["good.md"]);
+    }
+
+    #[test]
+    fn add_rejects_manifest_file_without_switching_project_root() {
+        let dir = tempdir().unwrap();
+        let proj_a = dir.path().join("proj_a");
+        let proj_b = dir.path().join("proj_b");
+        fs::create_dir_all(&proj_a).unwrap();
+        fs::create_dir_all(&proj_b).unwrap();
+        fs::write(proj_a.join("a.md"), "# A").unwrap();
+
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            run_with_io(&s(&["init", proj_a.to_str().unwrap()]), &mut out, &mut err),
+            0
+        );
+        assert_eq!(
+            run_with_io(&s(&["init", proj_b.to_str().unwrap()]), &mut out, &mut err),
+            0
+        );
+        let b_before = fs::read_to_string(proj_b.join(MANIFEST_FILENAME)).unwrap();
+
+        out.clear();
+        err.clear();
+        let code = run_with_io(
+            &s(&[
+                "add",
+                "--project",
+                proj_a.to_str().unwrap(),
+                proj_b.join(MANIFEST_FILENAME).to_str().unwrap(),
+                proj_a.join("a.md").to_str().unwrap(),
+            ]),
+            &mut out,
+            &mut err,
+        );
+        assert_ne!(code, 0);
+        let stderr = String::from_utf8_lossy(&err);
+        assert!(stderr.contains("cannot add docmerge.json as an input file"));
+
+        let a_manifest = Manifest::load(&proj_a.join(MANIFEST_FILENAME)).unwrap();
+        assert_eq!(a_manifest.files, vec!["a.md"]);
+        let b_after = fs::read_to_string(proj_b.join(MANIFEST_FILENAME)).unwrap();
+        assert_eq!(b_before, b_after);
     }
 }

@@ -20,12 +20,12 @@ Make it effortless to combine ordered project files into one clean, self-contain
 
 * **Flexible Input:** Add files or folders via the file picker, or drag and drop them anywhere onto the window.
   * **Individual files:** Accepts any valid UTF-8 text file (including source code like `.rs`, `.py`, or `.ts`); binary files are skipped.
-  * **Folder drops:** Recursively scans folders while respecting `.gitignore` (skipping `.git`, `node_modules`, `target`, and `dist`) for supported text and doc formats (`.md`, `.markdown`, `.txt`, `.xml`, `.json`, `.toml`, `.yaml`, `.yml`, `.rst`, `.adoc`, `.csv`).
+  * **Folder drops:** Recursively scans folders while respecting `.gitignore` (skipping hidden dotfiles/dotdirs via standard ignore filters, plus `.git`, `node_modules`, `target`, and `dist`) for supported text and doc formats (`.md`, `.markdown`, `.txt`, `.xml`, `.json`, `.toml`, `.yaml`, `.yml`, `.rst`, `.adoc`, `.csv`).
 * **Ordered Project Bundles:** Reorder files by dragging rows or using `↑` / `↓`, remove entries with `×`, and automatically save your file order and settings per project in `docmerge.json`.
 * **Multi-Format Export:** Toggle any combination of output formats directly from the toolbar:
   * **`.docx`** — Formatted with `Title` and `Heading 1`–`Heading 4` outlines per file (plus shaded `Consolas` code blocks) for Microsoft Word, LibreOffice Writer, Google Docs, and NotebookLM.
   * **`.md`** — Merged Markdown with `# File: <path>` headers, shifted ATX heading levels outside code fences, and fenced code blocks for non-Markdown files.
-  * **`.xml`** — Structured `<documents>` output wrapping each raw file in `<document index="..." path="...">` tags with safe `CDATA` blocks.
+  * **`.xml`** — Structured `<documents bundle="..." count="...">` output wrapping each raw file in `<document index="..." path="...">` tags with safe `CDATA` blocks.
 * **Export Summary:** Reports total files, word count, and approximate token count (`chars / 4`) in the status bar after exporting, along with warnings for any missing or unreadable files.
 
 ## `docmerge.json`
@@ -44,7 +44,7 @@ Each project stores its bundle configuration in a `docmerge.json` file at the pr
 ```
 
 * **Normalization:** Strips UTF-8 BOMs and normalizes line endings to `\n`.
-* **`include_file_index` (`File Index` toggle):** Prepends a table of bundled files (`# Bundled Files (N)` in `.md`, a `Heading 1` list in `.docx`, and a `<manifest>` block with a `count` attribute in `.xml`).
+* **`include_file_index` (`File Index` toggle):** Prepends a table of bundled files (`# Bundled Files (N)` in `.md`, a `Heading 1` list in `.docx`, and a `<manifest>` block in `.xml` alongside the `count` attribute on `<documents>`).
 * **`strip_html_images` (`Strip Images` toggle):** Cleans Markdown files outside code spans and fences in `.md` and `.docx` exports by removing HTML `<img>` tags and badge/empty-alt lines, while replacing meaningful standalone Markdown images with `[Image: alt]`. `.xml` payloads always stay raw.
 
 Dropping a `docmerge.json` onto the window loads it and sets its folder as the project root. Dropping files or folders onto an empty window initializes a project automatically.

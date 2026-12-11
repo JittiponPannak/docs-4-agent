@@ -7,17 +7,51 @@ import argparse
 import ctypes
 import os
 import platform
+import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 ROOT = Path(__file__).resolve().parent
 APP_NAME = "docs-4-agent"
 TARGET_DIR = ROOT / "target"
+WSL_TARGET_DIR = ROOT / "target-wsl"
 DIST_DIR = ROOT / "dist"
+
+
+def read_package_version(cargo_toml: Path | None = None) -> str:
+    path = cargo_toml or (ROOT / "Cargo.toml")
+    if not path.is_file():
+        return "0.1.0"
+    try:
+        import tomllib
+
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        version = (
+            data.get("package", {}).get("version")
+            or data.get("workspace", {}).get("package", {}).get("version")
+        )
+        if isinstance(version, str) and version.strip():
+            return version.strip()
+    except ImportError:
+        section = None
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if line.startswith("[") and line.endswith("]"):
+                section = line[1:-1].strip()
+                continue
+            if section in ("package", "workspace.package"):
+                m = re.match(r'^version\s*=\s*"([^"]+)"', line)
+                if m:
+                    return m.group(1).strip()
+    except Exception:
+        pass
+    return "0.1.0"
 
 
 @dataclass
@@ -204,25 +238,73 @@ def read_key() -> str:
     old = termios.tcgetattr(fd)
     try:
         tty.setraw(fd)
-        ch = sys.stdin.read(1)
-        if ch == "\x1b":
+        raw = os.read(fd, 1)
+        if not raw:
+            return ""
+        if raw == b"\x1b":
             ready, _, _ = select.select([fd], [], [], 0.04)
-            if ready:
-                seq = sys.stdin.read(2)
-                return {
-                    "[A": "UP",
-                    "[B": "DOWN",
-                    "[C": "RIGHT",
-                    "[D": "LEFT",
-                }.get(seq, "ESC")
-            return "ESC"
-        if ch in ("\r", "\n"):
+            if not ready:
+                return "ESC"
+            seq = bytearray(os.read(fd, 1))
+            if seq == b"[":
+                for _ in range(32):
+                    r2, _, _ = select.select([fd], [], [], 0.04)
+                    if not r2:
+                        break
+                    nxt = os.read(fd, 1)
+                    if not nxt:
+                        break
+                    seq.extend(nxt)
+                    if 0x40 <= nxt[0] <= 0x7E:
+                        break
+            elif seq == b"O":
+                r2, _, _ = select.select([fd], [], [], 0.04)
+                if r2:
+                    seq.extend(os.read(fd, 1))
+            else:
+                for _ in range(16):
+                    r2, _, _ = select.select([fd], [], [], 0.01)
+                    if not r2:
+                        break
+                    nxt = os.read(fd, 1)
+                    if not nxt:
+                        break
+                    seq.extend(nxt)
+            return {
+                b"[A": "UP",
+                b"OA": "UP",
+                b"[B": "DOWN",
+                b"OB": "DOWN",
+                b"[C": "RIGHT",
+                b"OC": "RIGHT",
+                b"[D": "LEFT",
+                b"OD": "LEFT",
+            }.get(bytes(seq), "")
+        if raw in (b"\r", b"\n"):
             return "ENTER"
-        if ch == " ":
+        if raw == b" ":
             return "SPACE"
-        if ch == "\x03":
+        if raw == b"\x03":
             return "CTRL_C"
-        return ch.lower()
+        buf = bytearray(raw)
+        if raw[0] >= 0x80:
+            if (raw[0] & 0xE0) == 0xC0:
+                need = 1
+            elif (raw[0] & 0xF0) == 0xE0:
+                need = 2
+            elif (raw[0] & 0xF8) == 0xF0:
+                need = 3
+            else:
+                need = 0
+            for _ in range(need):
+                r2, _, _ = select.select([fd], [], [], 0.02)
+                if not r2:
+                    break
+                nxt = os.read(fd, 1)
+                if not nxt:
+                    break
+                buf.extend(nxt)
+        return bytes(buf).decode("utf-8", errors="replace").lower()
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
@@ -270,7 +352,7 @@ def package_linux(bin_path: Path, profile: str) -> Path:
         "mkdir -p \"$HOME/.local/bin\" \"$HOME/.local/share/applications\" "
         "\"$HOME/.local/share/icons/hicolor/scalable/apps\"\n"
         f"install -m 755 \"$DIR/{APP_NAME}\" \"$HOME/.local/bin/{APP_NAME}\"\n"
-        f"install -m 644 \"$DIR/icon.svg\" \"$HOME/.local/share/icons/hicolor/scalable/apps/{APP_NAME}.svg\"\n"
+        f"if [ -f \"$DIR/icon.svg\" ]; then install -m 644 \"$DIR/icon.svg\" \"$HOME/.local/share/icons/hicolor/scalable/apps/{APP_NAME}.svg\"; fi\n"
         f"install -m 644 \"$DIR/{APP_NAME}.desktop\" \"$HOME/.local/share/applications/{APP_NAME}.desktop\"\n"
         "echo \"Installed docs-4-agent to ~/.local\"\n"
     )
@@ -358,6 +440,8 @@ def package_macos(bin_path: Path, arch_label: str) -> Path:
     if not has_icns and (ROOT / "icon.svg").is_file():
         shutil.copy2(ROOT / "icon.svg", res_dir / "icon.svg")
 
+    version = xml_escape(read_package_version())
+    icon_entry = "  <key>CFBundleIconFile</key><string>AppIcon</string>\n" if has_icns else ""
     info_plist = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
@@ -366,12 +450,12 @@ def package_macos(bin_path: Path, arch_label: str) -> Path:
         '<dict>\n'
         f'  <key>CFBundleName</key><string>{APP_NAME}</string>\n'
         f'  <key>CFBundleDisplayName</key><string>{APP_NAME}</string>\n'
-        f'  <key>CFBundleIdentifier</key><string>com.docs4agent.app</string>\n'
-        '  <key>CFBundleVersion</key><string>0.1.0</string>\n'
-        '  <key>CFBundleShortVersionString</key><string>0.1.0</string>\n'
+        '  <key>CFBundleIdentifier</key><string>com.docs4agent.app</string>\n'
+        f'  <key>CFBundleVersion</key><string>{version}</string>\n'
+        f'  <key>CFBundleShortVersionString</key><string>{version}</string>\n'
         f'  <key>CFBundleExecutable</key><string>{APP_NAME}</string>\n'
         '  <key>CFBundlePackageType</key><string>APPL</string>\n'
-        '  <key>CFBundleIconFile</key><string>AppIcon</string>\n'
+        f'{icon_entry}'
         '  <key>NSHighResolutionCapable</key><true/>\n'
         '</dict>\n'
         '</plist>\n'
@@ -430,7 +514,7 @@ class BuildManager:
         self.refresh_sizes()
 
     def refresh_sizes(self) -> None:
-        self.target_size_str = format_bytes(dir_size_bytes(TARGET_DIR))
+        self.target_size_str = format_bytes(dir_size_bytes(TARGET_DIR) + dir_size_bytes(WSL_TARGET_DIR))
         self.dist_size_str = format_bytes(dir_size_bytes(DIST_DIR))
 
     def platform_note(self, p: PlatformSpec) -> str:
@@ -467,14 +551,15 @@ class BuildManager:
         # Special path: building Linux from Windows via WSL when selected
         if p.os_kind == "linux" and self.host == "windows" and self.linux_via_wsl and self.wsl_ok:
             wsl_root = to_wsl_path(ROOT)
-            flag = "--release" if self.release_mode else ""
-            cmd_str = f"cd '{wsl_root}' && cargo build {flag}".strip()
+            wsl_target = to_wsl_path(WSL_TARGET_DIR)
+            flag = " --release" if self.release_mode else ""
+            cmd_str = f"cd {shlex.quote(wsl_root)} && CARGO_TARGET_DIR={shlex.quote(wsl_target)} cargo build{flag}"
             print(f"\n{CYAN}==> Building {p.label} via WSL ({profile})...{RST}")
-            print(f"{DIM}$ wsl bash -lc \"{cmd_str}\"{RST}\n")
+            print(f"{DIM}$ wsl bash -lc {shlex.quote(cmd_str)}{RST}\n")
             res = subprocess.run(["wsl", "bash", "-lc", cmd_str])
             if res.returncode != 0:
                 return False, f"{p.label}: WSL cargo build failed (exit {res.returncode})"
-            bin_path = TARGET_DIR / profile / APP_NAME
+            bin_path = WSL_TARGET_DIR / profile / APP_NAME
             if self.package_dist and bin_path.is_file():
                 out = package_linux(bin_path, profile)
                 return True, f"{p.label}: built & packaged -> {out}"
@@ -594,7 +679,11 @@ class BuildManager:
             self.last_status = "cargo not found in PATH."
             self.last_status_color = RED
             return False
-        before = dir_size_bytes(TARGET_DIR) + (dir_size_bytes(DIST_DIR) if include_dist else 0)
+        before = (
+            dir_size_bytes(TARGET_DIR)
+            + dir_size_bytes(WSL_TARGET_DIR)
+            + (dir_size_bytes(DIST_DIR) if include_dist else 0)
+        )
         if interactive:
             leave_tui_mode()
             clear_normal_screen()
@@ -609,6 +698,10 @@ class BuildManager:
                 read_key()
                 enter_tui_mode()
             return False
+
+        if WSL_TARGET_DIR.exists():
+            shutil.rmtree(WSL_TARGET_DIR, ignore_errors=True)
+            print(f"Removed {WSL_TARGET_DIR}")
 
         if include_dist and DIST_DIR.exists():
             shutil.rmtree(DIST_DIR, ignore_errors=True)

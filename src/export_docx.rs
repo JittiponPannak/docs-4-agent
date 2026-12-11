@@ -131,6 +131,16 @@ struct ListState {
     next: u64,
 }
 
+struct LinkState {
+    dest_url: String,
+    label: String,
+}
+
+struct ImageState {
+    dest_url: String,
+    alt: String,
+}
+
 struct Pending {
     style: Option<&'static str>,
     indent: i32,
@@ -146,13 +156,18 @@ struct MdConverter {
     quote_depth: i32,
     lists: Vec<ListState>,
     pending_marker: Option<String>,
+    link_stack: Vec<LinkState>,
+    image_stack: Vec<ImageState>,
     in_code_block: bool,
     code_buf: String,
+    in_html_block: bool,
+    html_buf: String,
     cell_idx: usize,
+    strip_html_images: bool,
 }
 
 impl MdConverter {
-    fn new() -> Self {
+    fn new(strip_html_images: bool) -> Self {
         MdConverter {
             out: Vec::new(),
             cur: None,
@@ -162,9 +177,14 @@ impl MdConverter {
             quote_depth: 0,
             lists: Vec::new(),
             pending_marker: None,
+            link_stack: Vec::new(),
+            image_stack: Vec::new(),
             in_code_block: false,
             code_buf: String::new(),
+            in_html_block: false,
+            html_buf: String::new(),
             cell_idx: 0,
+            strip_html_images,
         }
     }
 
@@ -174,17 +194,15 @@ impl MdConverter {
 
     fn begin(&mut self, style: Option<&'static str>) {
         self.flush();
+        if style.is_some() {
+            self.pending_marker = None;
+        }
         let indent = if style.is_some() { 0 } else { self.base_indent() };
         self.cur = Some(Pending {
             style,
             indent,
             runs: Vec::new(),
         });
-        if style.is_none() {
-            if let Some(marker) = self.pending_marker.take() {
-                self.push_run(DocRun::text(marker));
-            }
-        }
     }
 
     fn ensure_para(&mut self) {
@@ -193,9 +211,31 @@ impl MdConverter {
         }
     }
 
+    fn ensure_para_with_marker(&mut self) {
+        self.ensure_para();
+        if self.cur.as_ref().is_some_and(|p| p.style.is_none()) {
+            if let Some(marker) = self.pending_marker.take() {
+                self.push_run(DocRun::text(marker));
+            }
+        }
+    }
+
     fn push_run(&mut self, run: DocRun) {
         if let Some(p) = self.cur.as_mut() {
             p.runs.push(run);
+        }
+    }
+
+    fn push_multiline_code(&mut self, raw: &str) {
+        let trimmed = raw.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            return;
+        }
+        for (idx, line) in trimmed.split('\n').enumerate() {
+            if idx > 0 {
+                self.push_run(DocRun::line_break());
+            }
+            self.push_run(DocRun::code(line.trim_end_matches('\r')));
         }
     }
 
@@ -236,6 +276,7 @@ impl MdConverter {
         match event {
             Event::Start(tag) => match tag {
                 Tag::Heading { level, .. } => {
+                    self.pending_marker = None;
                     let style = match level {
                         HeadingLevel::H1 => "Heading2",
                         HeadingLevel::H2 => "Heading3",
@@ -245,15 +286,23 @@ impl MdConverter {
                 }
                 Tag::Paragraph => self.begin(None),
                 Tag::BlockQuote(_) => {
+                    self.pending_marker = None;
                     self.flush();
                     self.quote_depth += 1;
                 }
                 Tag::CodeBlock(_) => {
+                    self.pending_marker = None;
                     self.flush();
                     self.in_code_block = true;
                     self.code_buf.clear();
                 }
+                Tag::HtmlBlock => {
+                    self.flush();
+                    self.in_html_block = true;
+                    self.html_buf.clear();
+                }
                 Tag::List(start) => {
+                    self.pending_marker = None;
                     self.flush();
                     self.lists.push(ListState {
                         ordered: start.is_some(),
@@ -276,7 +325,22 @@ impl MdConverter {
                 Tag::Emphasis => self.italic += 1,
                 Tag::Strong => self.bold += 1,
                 Tag::Strikethrough => self.strike += 1,
-                Tag::Table(_) => self.flush(),
+                Tag::Link { dest_url, .. } => {
+                    self.link_stack.push(LinkState {
+                        dest_url: dest_url.into_string(),
+                        label: String::new(),
+                    });
+                }
+                Tag::Image { dest_url, .. } => {
+                    self.image_stack.push(ImageState {
+                        dest_url: dest_url.into_string(),
+                        alt: String::new(),
+                    });
+                }
+                Tag::Table(_) => {
+                    self.pending_marker = None;
+                    self.flush();
+                }
                 Tag::TableHead | Tag::TableRow => {
                     self.begin(None);
                     self.cell_idx = 0;
@@ -299,6 +363,15 @@ impl MdConverter {
                     self.in_code_block = false;
                     self.flush_code_block();
                 }
+                TagEnd::HtmlBlock => {
+                    self.in_html_block = false;
+                    let html = std::mem::take(&mut self.html_buf);
+                    if !html.trim_end_matches(['\r', '\n']).is_empty() {
+                        self.ensure_para_with_marker();
+                        self.push_multiline_code(&html);
+                        self.flush();
+                    }
+                }
                 TagEnd::List(_) => {
                     self.flush();
                     self.lists.pop();
@@ -310,43 +383,136 @@ impl MdConverter {
                 TagEnd::Emphasis => self.italic = self.italic.saturating_sub(1),
                 TagEnd::Strong => self.bold = self.bold.saturating_sub(1),
                 TagEnd::Strikethrough => self.strike = self.strike.saturating_sub(1),
+                TagEnd::Link => {
+                    if let Some(link) = self.link_stack.pop() {
+                        let url = link.dest_url.trim();
+                        let label = link.label.trim();
+                        if !url.is_empty() {
+                            if label.is_empty() {
+                                self.ensure_para_with_marker();
+                                let run = self.text_run(url);
+                                self.push_run(run);
+                            } else if label != url {
+                                self.ensure_para_with_marker();
+                                let run = self.text_run(&format!(" ({url})"));
+                                self.push_run(run);
+                            }
+                        }
+                    }
+                }
+                TagEnd::Image => {
+                    if let Some(img) = self.image_stack.pop() {
+                        let alt = img.alt.trim();
+                        let url = img.dest_url.trim();
+                        let rendered = if !self.strip_html_images {
+                            match (!alt.is_empty(), !url.is_empty()) {
+                                (true, true) => Some(format!("[Image: {alt} ({url})]")),
+                                (true, false) => Some(format!("[Image: {alt}]")),
+                                (false, true) => Some(format!("[Image: {url}]")),
+                                (false, false) => Some("[Image]".to_string()),
+                            }
+                        } else if !alt.is_empty() {
+                            Some(format!("[Image: {alt}]"))
+                        } else {
+                            None
+                        };
+                        if let Some(text) = rendered {
+                            if let Some(outer_img) = self.image_stack.last_mut() {
+                                outer_img.alt.push_str(&text);
+                            } else {
+                                if let Some(link) = self.link_stack.last_mut() {
+                                    link.label.push_str(&text);
+                                }
+                                self.ensure_para_with_marker();
+                                let run = self.text_run(&text);
+                                self.push_run(run);
+                            }
+                        }
+                    }
+                }
                 TagEnd::Table | TagEnd::TableHead | TagEnd::TableRow => self.flush(),
                 _ => {}
             },
             Event::Text(t) => {
                 if self.in_code_block {
                     self.code_buf.push_str(&t);
+                } else if self.in_html_block {
+                    self.html_buf.push_str(&t);
+                } else if let Some(img) = self.image_stack.last_mut() {
+                    img.alt.push_str(&t);
                 } else {
-                    self.ensure_para();
+                    if let Some(link) = self.link_stack.last_mut() {
+                        link.label.push_str(&t);
+                    }
+                    self.ensure_para_with_marker();
                     let run = self.text_run(&t);
                     self.push_run(run);
                 }
             }
             Event::Code(t) => {
-                self.ensure_para();
-                self.push_run(DocRun::code(t.as_ref()));
+                if let Some(img) = self.image_stack.last_mut() {
+                    img.alt.push_str(&t);
+                } else {
+                    if let Some(link) = self.link_stack.last_mut() {
+                        link.label.push_str(&t);
+                    }
+                    self.ensure_para_with_marker();
+                    self.push_run(DocRun::code(t.as_ref()));
+                }
             }
-            Event::Html(t) | Event::InlineHtml(t) => {
+            Event::Html(t) => {
                 if self.in_code_block {
                     self.code_buf.push_str(&t);
+                } else if self.in_html_block {
+                    self.html_buf.push_str(&t);
+                } else if !t.trim_end_matches(['\r', '\n']).is_empty() {
+                    self.flush();
+                    self.ensure_para_with_marker();
+                    self.push_multiline_code(&t);
+                    self.flush();
+                }
+            }
+            Event::InlineHtml(t) => {
+                if self.in_code_block {
+                    self.code_buf.push_str(&t);
+                } else if let Some(img) = self.image_stack.last_mut() {
+                    img.alt.push_str(&t);
                 } else {
-                    self.ensure_para();
-                    self.push_run(DocRun::code(t.trim_end_matches('\n')));
+                    if let Some(link) = self.link_stack.last_mut() {
+                        link.label.push_str(&t);
+                    }
+                    self.ensure_para_with_marker();
+                    self.push_multiline_code(&t);
                 }
             }
             Event::SoftBreak => {
                 if self.in_code_block {
                     self.code_buf.push('\n');
+                } else if self.in_html_block {
+                    self.html_buf.push('\n');
+                } else if let Some(img) = self.image_stack.last_mut() {
+                    img.alt.push(' ');
                 } else {
-                    self.ensure_para();
+                    if let Some(link) = self.link_stack.last_mut() {
+                        link.label.push(' ');
+                    }
+                    self.ensure_para_with_marker();
                     self.push_run(DocRun::text(" "));
                 }
             }
             Event::HardBreak => {
-                self.ensure_para();
-                self.push_run(DocRun::line_break());
+                if let Some(img) = self.image_stack.last_mut() {
+                    img.alt.push(' ');
+                } else {
+                    if let Some(link) = self.link_stack.last_mut() {
+                        link.label.push(' ');
+                    }
+                    self.ensure_para_with_marker();
+                    self.push_run(DocRun::line_break());
+                }
             }
             Event::Rule => {
+                self.pending_marker = None;
                 self.flush();
                 self.out.push(DocParagraph {
                     style: None,
@@ -356,7 +522,10 @@ impl MdConverter {
                 });
             }
             Event::TaskListMarker(done) => {
-                self.ensure_para();
+                if self.lists.last().map(|l| !l.ordered).unwrap_or(true) {
+                    self.pending_marker = None;
+                }
+                self.ensure_para_with_marker();
                 self.push_run(DocRun::text(if done { "\u{2611} " } else { "\u{2610} " }));
             }
             _ => {}
@@ -369,9 +538,9 @@ impl MdConverter {
     }
 }
 
-fn markdown_paragraphs(content: &str) -> Vec<DocParagraph> {
+fn markdown_paragraphs(content: &str, strip_html_images: bool) -> Vec<DocParagraph> {
     let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
-    let mut conv = MdConverter::new();
+    let mut conv = MdConverter::new(strip_html_images);
     for ev in Parser::new_ext(content, opts) {
         conv.handle(ev);
     }
@@ -404,9 +573,12 @@ fn build_paragraphs(bundle: &LoadedBundle) -> Vec<DocParagraph> {
         ));
         if is_markdown_ext(&doc.extension) {
             if bundle.strip_html_images {
-                out.extend(markdown_paragraphs(&clean_markdown_images(&doc.content)));
+                out.extend(markdown_paragraphs(
+                    &clean_markdown_images(&doc.content),
+                    true,
+                ));
             } else {
-                out.extend(markdown_paragraphs(&doc.content));
+                out.extend(markdown_paragraphs(&doc.content, false));
             }
         } else {
             out.extend(plain_text_paragraphs(&doc.content));
@@ -758,6 +930,7 @@ mod tests {
         document_raw: String,
         style_ids: Vec<String>,
         para_styles: Vec<String>,
+        paragraphs: Vec<String>,
         text_runs: Vec<String>,
         bold_count: usize,
         italic_count: usize,
@@ -818,6 +991,8 @@ mod tests {
         }
 
         let mut para_styles = Vec::new();
+        let mut paragraphs = Vec::new();
+        let mut cur_para = String::new();
         let mut text_runs = Vec::new();
         let mut bold_count = 0;
         let mut italic_count = 0;
@@ -826,6 +1001,12 @@ mod tests {
         let mut d_reader = Reader::from_str(&document_raw);
         loop {
             match d_reader.read_event().unwrap() {
+                XmlEvent::Start(e) if e.name().as_ref() == "w:p" => {
+                    cur_para.clear();
+                }
+                XmlEvent::End(e) if e.name().as_ref() == "w:p" => {
+                    paragraphs.push(std::mem::take(&mut cur_para));
+                }
                 XmlEvent::Start(e) if e.name().as_ref() == "w:t" => {
                     in_t = true;
                 }
@@ -833,11 +1014,15 @@ mod tests {
                     in_t = false;
                 }
                 XmlEvent::Text(t) if in_t => {
-                    text_runs.push(t.into_inner().into_owned());
+                    let s = t.into_inner().into_owned();
+                    cur_para.push_str(&s);
+                    text_runs.push(s);
                 }
                 XmlEvent::GeneralRef(r) if in_t => {
                     if let Some(ch) = r.resolve_char_ref().unwrap() {
-                        text_runs.push(ch.to_string());
+                        let s = ch.to_string();
+                        cur_para.push_str(&s);
+                        text_runs.push(s);
                     } else {
                         let entity = match r.into_inner().as_ref() {
                             "lt" => "<",
@@ -847,6 +1032,7 @@ mod tests {
                             "apos" => "'",
                             other => panic!("unexpected entity &{other};"),
                         };
+                        cur_para.push_str(entity);
                         text_runs.push(entity.to_string());
                     }
                 }
@@ -864,7 +1050,10 @@ mod tests {
                     }
                     "w:b" => bold_count += 1,
                     "w:i" => italic_count += 1,
-                    "w:br" => break_count += 1,
+                    "w:br" => {
+                        break_count += 1;
+                        cur_para.push('\n');
+                    }
                     _ => {}
                 },
                 XmlEvent::Eof => break,
@@ -877,6 +1066,7 @@ mod tests {
             document_raw,
             style_ids,
             para_styles,
+            paragraphs,
             text_runs,
             bold_count,
             italic_count,
@@ -978,6 +1168,149 @@ mod tests {
         assert!(text.contains("line1"));
         assert!(text.contains("line2 & <tag>"));
         assert_eq!(parsed.break_count, 1);
+    }
+
+    #[test]
+    fn docx_renders_links_and_avoids_duplicate_autolinks() {
+        let b = LoadedBundle {
+            bundle_name: "links".into(),
+            include_file_index: false,
+            documents: vec![doc(
+                1,
+                "links.md",
+                "md",
+                "See [Rust **docs**](https://doc.rust-lang.org) and <https://example.com> and [](https://empty.test).\n",
+            )],
+            ..Default::default()
+        };
+        let parsed = parse_docx_for_test(&render_docx_bytes(&b).unwrap());
+        let text = parsed.text_runs.concat();
+        assert!(text.contains("Rust docs (https://doc.rust-lang.org)"));
+        assert!(text.contains("https://example.com"));
+        assert!(!text.contains("https://example.com (https://example.com)"));
+        assert!(text.contains("https://empty.test"));
+    }
+
+    #[test]
+    fn docx_renders_images_according_to_strip_setting() {
+        let md = "Text ![Diagram](docs/arch.png) and ![](empty.png) and [![Badge](https://x/b.svg)](https://x.test).\n";
+        let mut b = LoadedBundle {
+            bundle_name: "imgs".into(),
+            include_file_index: false,
+            strip_html_images: false,
+            documents: vec![doc(1, "img.md", "md", md)],
+            ..Default::default()
+        };
+        let text_kept = parse_docx_for_test(&render_docx_bytes(&b).unwrap())
+            .text_runs
+            .concat();
+        assert!(text_kept.contains("[Image: Diagram (docs/arch.png)]"));
+        assert!(text_kept.contains("[Image: empty.png]"));
+        assert!(text_kept.contains("[Image: Badge (https://x/b.svg)] (https://x.test)"));
+
+        b.strip_html_images = true;
+        let text_stripped = parse_docx_for_test(&render_docx_bytes(&b).unwrap())
+            .text_runs
+            .concat();
+        assert!(text_stripped.contains("[Image: Diagram]"));
+        assert!(!text_stripped.contains("docs/arch.png"));
+        assert!(!text_stripped.contains("empty.png"));
+    }
+
+    #[test]
+    fn docx_renders_task_lists_without_bullet_prefix() {
+        let b = LoadedBundle {
+            bundle_name: "tasks".into(),
+            include_file_index: false,
+            documents: vec![doc(
+                1,
+                "tasks.md",
+                "md",
+                "- [x] Done tight\n- [ ] Todo tight\n\n- [x] Done loose\n\n  continuation\n- Normal bullet\n",
+            )],
+            ..Default::default()
+        };
+        let parsed = parse_docx_for_test(&render_docx_bytes(&b).unwrap());
+        let body_paras: Vec<&str> = parsed
+            .paragraphs
+            .iter()
+            .skip(2)
+            .map(|s| s.as_str())
+            .collect();
+        assert_eq!(
+            body_paras,
+            vec![
+                "\u{2611} Done tight",
+                "\u{2610} Todo tight",
+                "\u{2611} Done loose",
+                "continuation",
+                "\u{2022} Normal bullet",
+            ]
+        );
+    }
+
+    #[test]
+    fn docx_does_not_leak_pending_marker_across_blocks() {
+        let b = LoadedBundle {
+            bundle_name: "markers".into(),
+            include_file_index: false,
+            documents: vec![doc(
+                1,
+                "list.md",
+                "md",
+                "- # Heading inside item\n\n  Paragraph after heading\n\n- ```rust\n  let x = 1;\n  ```\n\n  Paragraph after code\n",
+            )],
+            ..Default::default()
+        };
+        let parsed = parse_docx_for_test(&render_docx_bytes(&b).unwrap());
+        let body_paras: Vec<&str> = parsed
+            .paragraphs
+            .iter()
+            .skip(2)
+            .map(|s| s.as_str())
+            .collect();
+        assert_eq!(
+            body_paras,
+            vec![
+                "Heading inside item",
+                "Paragraph after heading",
+                "let x = 1;",
+                "Paragraph after code",
+            ]
+        );
+    }
+
+    #[test]
+    fn docx_splits_multiline_html_with_breaks_and_flushes_blocks() {
+        let b = LoadedBundle {
+            bundle_name: "html".into(),
+            include_file_index: false,
+            strip_html_images: false,
+            documents: vec![doc(
+                1,
+                "html.md",
+                "md",
+                "<div>\n  <span>hello</span>\n</div>\n\nAfter block.\n\nInline <span\nclass=\"x\">ok</span> end.\n",
+            )],
+            ..Default::default()
+        };
+        let parsed = parse_docx_for_test(&render_docx_bytes(&b).unwrap());
+        assert!(!parsed.text_runs.iter().any(|r| r.contains('\n')));
+        assert!(parsed.break_count >= 3);
+        let body_paras: Vec<&str> = parsed
+            .paragraphs
+            .iter()
+            .skip(2)
+            .map(|s| s.as_str())
+            .collect();
+        assert_eq!(
+            body_paras,
+            vec![
+                "<div>\n  <span>hello</span>\n</div>",
+                "After block.",
+                "Inline <span\nclass=\"x\">ok</span> end.",
+            ]
+        );
     }
 
     #[test]

@@ -183,7 +183,18 @@ fn balanced(s: &str, open: u8, close: u8) -> Option<(&str, usize)> {
         return None;
     }
     let mut depth = 0usize;
-    for (i, &c) in bytes.iter().enumerate() {
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'\\'
+            && i + 1 < bytes.len()
+            && (matches!(bytes[i + 1], b'\\' | b'[' | b']' | b'(' | b')')
+                || bytes[i + 1] == open
+                || bytes[i + 1] == close)
+        {
+            i += 2;
+            continue;
+        }
         if c == open {
             depth += 1;
         } else if c == close {
@@ -192,6 +203,7 @@ fn balanced(s: &str, open: u8, close: u8) -> Option<(&str, usize)> {
                 return Some((&s[1..i], i + 1));
             }
         }
+        i += 1;
     }
     None
 }
@@ -376,6 +388,66 @@ fn collapse_spaces(s: &str) -> String {
     out
 }
 
+/// Parses a single standalone opening HTML tag `<tag ...>` on a line.
+fn parse_opening_html_tag(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('<')
+        || trimmed.starts_with("</")
+        || trimmed.starts_with("<!")
+        || trimmed.starts_with("<?")
+        || !trimmed.ends_with('>')
+        || trimmed.ends_with("/>")
+    {
+        return None;
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    let bytes = inner.as_bytes();
+    if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let name_end = bytes
+        .iter()
+        .position(|b| !b.is_ascii_alphanumeric())
+        .unwrap_or(bytes.len());
+    if name_end < bytes.len() && !bytes[name_end].is_ascii_whitespace() {
+        return None;
+    }
+    let mut quote: Option<u8> = None;
+    for &b in &bytes[name_end..] {
+        match quote {
+            Some(q) => {
+                if b == q {
+                    quote = None;
+                }
+            }
+            None => {
+                if b == b'"' || b == b'\'' {
+                    quote = Some(b);
+                } else if b == b'>' {
+                    return None;
+                }
+            }
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    Some(inner[..name_end].to_ascii_lowercase())
+}
+
+/// Parses a single standalone closing HTML tag `</tag>` on a line.
+fn parse_closing_html_tag(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    let inner = trimmed.strip_prefix("</")?.strip_suffix('>')?.trim();
+    if inner.is_empty()
+        || !inner.as_bytes()[0].is_ascii_alphabetic()
+        || !inner.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    Some(inner.to_ascii_lowercase())
+}
+
 /// Removes HTML `<img>` tags and image/badge-only lines from Markdown outside fenced code blocks.
 pub fn clean_markdown_images(content: &str) -> String {
     let lines: Vec<&str> = content.split('\n').collect();
@@ -400,6 +472,22 @@ pub fn clean_markdown_images(content: &str) -> String {
             out.push(line.to_string());
             continue;
         }
+        if just_dropped {
+            if let Some(close_tag) = parse_closing_html_tag(trimmed) {
+                let mut scan = out.len();
+                while scan > 0 && out[scan - 1].trim().is_empty() {
+                    scan -= 1;
+                }
+                if scan > 0
+                    && parse_opening_html_tag(&out[scan - 1]).as_deref()
+                        == Some(close_tag.as_str())
+                {
+                    out.truncate(scan - 1);
+                    just_dropped = true;
+                    continue;
+                }
+            }
+        }
         let indent = &line[..line.len() - line.trim_start().len()];
 
         // Standalone image / badge lines.
@@ -419,8 +507,12 @@ pub fn clean_markdown_images(content: &str) -> String {
             let (mut text, mut changed, mut unterminated) = strip_html_imgs(line);
             if unterminated {
                 let mut merged = line.to_string();
+                let mut lookahead_fence = open_fence;
                 for k in 0..20 {
                     let Some(next) = lines.get(idx + k) else { break };
+                    if track_fence(&mut lookahead_fence, next) {
+                        break;
+                    }
                     merged.push(' ');
                     merged.push_str(next.trim());
                     let r = strip_html_imgs(&merged);
@@ -593,6 +685,60 @@ mod tests {
     fn handles_multiline_img_tag() {
         let src = "before\n<img\n  src=\"a.png\"\n  alt=\"x\">\nafter\n";
         assert_eq!(clean_markdown_images(src), "before\nafter\n");
+    }
+
+    #[test]
+    fn unclosed_img_does_not_swallow_code_fence() {
+        let src = "before\n<img src=\"unclosed.png\"\n```rust\nlet x = 1;\n```\nafter\n";
+        assert_eq!(clean_markdown_images(src), src);
+    }
+
+    #[test]
+    fn handles_escaped_delimiters_in_image_alt_and_url() {
+        let src = "![Diagram \\[v1\\]](docs/a\\(1\\).png)\n[![B \\[1\\]](https://img.shields.io/a\\(1\\).svg)](https://example.com/\\(x\\))\n";
+        assert_eq!(clean_markdown_images(src), "[Image: Diagram \\[v1\\]]\n");
+    }
+
+    #[test]
+    fn cleans_orphaned_html_wrappers_after_stripping_images() {
+        let src = concat!(
+            "# Title\n\n",
+            "<center>\n",
+            "<img src=\"main.png\" width=\"80%\"></img>\n",
+            "</center>\n\n",
+            "<div>\n",
+            "  <p align=\"center\">\n",
+            "\n",
+            "    [![CI](https://img.shields.io/ci.svg)](https://ci.example)\n",
+            "\n",
+            "  </p>\n",
+            "</div>\n\n",
+            "<p align=\"center\">\n",
+            "Keep this caption\n",
+            "<img src=\"a.png\"/>\n",
+            "</p>\n\n",
+            "<div>\n",
+            "</div>\n\n",
+            "```html\n",
+            "<center>\n",
+            "<img src=\"inside_fence.png\">\n",
+            "</center>\n",
+            "```\n",
+        );
+        let expected = concat!(
+            "# Title\n\n",
+            "<p align=\"center\">\n",
+            "Keep this caption\n",
+            "</p>\n\n",
+            "<div>\n",
+            "</div>\n\n",
+            "```html\n",
+            "<center>\n",
+            "<img src=\"inside_fence.png\">\n",
+            "</center>\n",
+            "```\n",
+        );
+        assert_eq!(clean_markdown_images(src), expected);
     }
 
     #[test]
