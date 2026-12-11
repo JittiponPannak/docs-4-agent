@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.1"
+version = "1.1.0"
 edition = "2021"
 description = "Offline desktop app that merges ordered docs into .docx, .md and .xml bundles for AI agents"
 
