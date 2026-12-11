@@ -1,6 +1,5 @@
 //! `.docx` exporter built on `pulldown-cmark`, `quick-xml`, and `zip`.
 
-use std::borrow::Cow;
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::Path;
@@ -12,7 +11,7 @@ use quick_xml::Writer;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::merger::{clean_markdown_images, is_markdown_ext, LoadedBundle};
+use crate::merger::{clean_markdown_images, is_markdown_ext, sanitize_xml_text, LoadedBundle};
 
 const MONO: &str = "Consolas";
 const CODE_SHADE: &str = "F3F4F6";
@@ -415,21 +414,6 @@ fn build_paragraphs(bundle: &LoadedBundle) -> Vec<DocParagraph> {
     }
 
     out
-}
-
-/// Strips XML 1.0 illegal control characters while preserving tabs, newlines, and carriage returns.
-fn sanitize_xml_text(s: &str) -> Cow<'_, str> {
-    if !s
-        .chars()
-        .any(|c| c < '\u{20}' && !matches!(c, '\t' | '\n' | '\r'))
-    {
-        return Cow::Borrowed(s);
-    }
-    let cleaned: String = s
-        .chars()
-        .filter(|&c| c >= '\u{20}' || matches!(c, '\t' | '\n' | '\r'))
-        .collect();
-    Cow::Owned(cleaned)
 }
 
 fn write_empty_attr<W: Write>(
@@ -972,13 +956,25 @@ mod tests {
     #[test]
     fn docx_sanitizes_control_chars_and_handles_breaks() {
         let b = LoadedBundle {
-            bundle_name: "ctrl\x00test".into(),
-            documents: vec![doc(1, "a.md", "md", "line1  \nline2 & <tag>\x07")],
+            bundle_name: "ctrl\x00test\x0C\x1B\u{FFFE}\u{FFFF}".into(),
+            documents: vec![doc(
+                1,
+                "a\x00\x07\u{FFFE}.md",
+                "md",
+                "line1  \nline2 & <tag>\x07\x0C\x1B\u{FFFE}\u{FFFF}",
+            )],
             ..Default::default()
         };
         let parsed = parse_docx_for_test(&render_docx_bytes(&b).unwrap());
+        for bad in ['\x00', '\x07', '\x0C', '\x1B', '\u{FFFE}', '\u{FFFF}'] {
+            assert!(
+                !parsed.document_raw.contains(bad),
+                "document.xml contains illegal XML 1.0 char {bad:?}"
+            );
+        }
         let text = parsed.text_runs.concat();
         assert!(text.contains("ctrltest"));
+        assert!(text.contains("File: a.md"));
         assert!(text.contains("line1"));
         assert!(text.contains("line2 & <tag>"));
         assert_eq!(parsed.break_count, 1);

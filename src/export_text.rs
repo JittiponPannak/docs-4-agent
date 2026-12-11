@@ -8,7 +8,9 @@ use anyhow::{Context, Result};
 use quick_xml::events::{BytesCData, BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::Writer;
 
-use crate::merger::{clean_markdown_images, fence_of, is_markdown_ext, LoadedBundle};
+use crate::merger::{
+    clean_markdown_images, fence_of, is_markdown_ext, sanitize_xml_text, LoadedBundle,
+};
 
 /// Returns the shifted heading line if `line` is an ATX heading.
 fn shift_atx_heading(line: &str) -> Option<String> {
@@ -159,7 +161,8 @@ pub fn render_agent_xml(bundle: &LoadedBundle) -> Result<String> {
     w.write_event(Event::Text(BytesText::new("\n")))?;
 
     let mut root = BytesStart::new("documents");
-    root.push_attribute(("bundle", bundle.bundle_name.as_str()));
+    let clean_bundle_name = sanitize_xml_text(&bundle.bundle_name);
+    root.push_attribute(("bundle", clean_bundle_name.as_ref()));
     let count = bundle.documents.len().to_string();
     root.push_attribute(("count", count.as_str()));
     w.write_event(Event::Start(root))?;
@@ -171,8 +174,9 @@ pub fn render_agent_xml(bundle: &LoadedBundle) -> Result<String> {
             w.write_event(Event::Text(BytesText::new("\n    ")))?;
             let mut entry = BytesStart::new("entry");
             let index = doc.index.to_string();
+            let clean_path = sanitize_xml_text(&doc.relative_path);
             entry.push_attribute(("index", index.as_str()));
-            entry.push_attribute(("path", doc.relative_path.as_str()));
+            entry.push_attribute(("path", clean_path.as_ref()));
             w.write_event(Event::Empty(entry))?;
         }
         w.write_event(Event::Text(BytesText::new("\n  ")))?;
@@ -183,10 +187,12 @@ pub fn render_agent_xml(bundle: &LoadedBundle) -> Result<String> {
         w.write_event(Event::Text(BytesText::new("\n  ")))?;
         let mut el = BytesStart::new("document");
         let index = doc.index.to_string();
+        let clean_path = sanitize_xml_text(&doc.relative_path);
         el.push_attribute(("index", index.as_str()));
-        el.push_attribute(("path", doc.relative_path.as_str()));
+        el.push_attribute(("path", clean_path.as_ref()));
         w.write_event(Event::Start(el))?;
-        for part in split_cdata(&doc.content) {
+        let clean_content = sanitize_xml_text(&doc.content);
+        for part in split_cdata(&clean_content) {
             w.write_event(Event::CData(BytesCData::new(part)))?;
         }
         w.write_event(Event::End(BytesEnd::new("document")))?;
@@ -354,5 +360,70 @@ mod tests {
         assert_eq!(bundle_attr, "my <bundle> & \"co\"");
         assert_eq!(paths, vec!["a&b.md", "x.txt"]);
         assert_eq!(texts, vec!["# plain".to_string(), tricky.to_string()]);
+    }
+
+    #[test]
+    fn xml_sanitizes_illegal_xml10_chars() {
+        let b = LoadedBundle {
+            bundle_name: "b\x00u\x07n\x0Cd\x1Bl\u{FFFE}e\u{FFFF}".into(),
+            documents: vec![doc(
+                1,
+                "dir\x00/a\x07\x0C\x1B\u{FFFE}\u{FFFF}.txt",
+                "txt",
+                "ok\t\n\r\x00\x07\x0C\x1B\u{FFFE}\u{FFFF}]]\x00>end",
+            )],
+            ..Default::default()
+        };
+        let xml = render_agent_xml(&b).unwrap();
+        for bad in ['\x00', '\x07', '\x0C', '\x1B', '\u{FFFE}', '\u{FFFF}'] {
+            assert!(!xml.contains(bad), "unexpected illegal char {bad:?}");
+        }
+
+        let mut reader = Reader::from_str(&xml);
+        let mut bundle_attr = String::new();
+        let mut entry_path = String::new();
+        let mut doc_path = String::new();
+        let mut cdata = String::new();
+        loop {
+            match reader.read_event().unwrap() {
+                Event::Start(e) if e.name().as_ref() == "documents" => {
+                    for a in e.attributes().flatten() {
+                        if a.key.as_ref() == "bundle" {
+                            bundle_attr = a
+                                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                .unwrap()
+                                .to_string();
+                        }
+                    }
+                }
+                Event::Empty(e) if e.name().as_ref() == "entry" => {
+                    for a in e.attributes().flatten() {
+                        if a.key.as_ref() == "path" {
+                            entry_path = a
+                                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                .unwrap()
+                                .to_string();
+                        }
+                    }
+                }
+                Event::Start(e) if e.name().as_ref() == "document" => {
+                    for a in e.attributes().flatten() {
+                        if a.key.as_ref() == "path" {
+                            doc_path = a
+                                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                .unwrap()
+                                .to_string();
+                        }
+                    }
+                }
+                Event::CData(c) => cdata.push_str(&c.into_inner()),
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        assert_eq!(bundle_attr, "bundle");
+        assert_eq!(entry_path, "dir/a.txt");
+        assert_eq!(doc_path, "dir/a.txt");
+        assert_eq!(cdata, "ok\t\n\r]]>end");
     }
 }

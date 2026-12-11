@@ -2,13 +2,16 @@
 
 use std::fmt;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 pub const MANIFEST_FILENAME: &str = "docmerge.json";
+
+static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub const SUPPORTED_TEXT_EXTENSIONS: &[&str] = &[
     "md", "markdown", "txt", "xml", "json", "toml", "yaml", "yml", "rst", "adoc", "csv",
@@ -110,8 +113,12 @@ impl Manifest {
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .with_context(|| format!("failed to read {}", path.display()))?;
-        let manifest: Manifest = serde_json::from_str(&text)
+        let mut manifest: Manifest = serde_json::from_str(&text)
             .with_context(|| format!("invalid JSON in {}", path.display()))?;
+        manifest.formats = ExportFormat::ALL
+            .into_iter()
+            .filter(|f| manifest.formats.contains(f))
+            .collect();
         Ok(manifest)
     }
 
@@ -129,7 +136,53 @@ impl Manifest {
     pub fn save(&self, project_root: &Path) -> Result<PathBuf> {
         let path = project_root.join(MANIFEST_FILENAME);
         let json = serde_json::to_string_pretty(self)?;
-        fs::write(&path, json).with_context(|| format!("failed to write {}", path.display()))?;
+        let seq = SAVE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let tmp_path = project_root.join(format!(".{MANIFEST_FILENAME}.{pid}.{seq}.tmp"));
+
+        let write_result = (|| -> Result<()> {
+            let mut file = fs::File::create(&tmp_path)
+                .with_context(|| format!("failed to create {}", tmp_path.display()))?;
+            file.write_all(json.as_bytes())
+                .with_context(|| format!("failed to write {}", tmp_path.display()))?;
+            file.sync_all()
+                .with_context(|| format!("failed to sync {}", tmp_path.display()))?;
+            drop(file);
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+
+        if let Err(err) = fs::rename(&tmp_path, &path) {
+            #[cfg(windows)]
+            {
+                if path.exists() {
+                    let backup_path =
+                        project_root.join(format!(".{MANIFEST_FILENAME}.{pid}.{seq}.bak"));
+                    let _ = fs::remove_file(&backup_path);
+                    if fs::rename(&path, &backup_path).is_ok() {
+                        match fs::rename(&tmp_path, &path) {
+                            Ok(()) => {
+                                let _ = fs::remove_file(&backup_path);
+                                return Ok(path);
+                            }
+                            Err(rename_err) => {
+                                let _ = fs::rename(&backup_path, &path);
+                                let _ = fs::remove_file(&tmp_path);
+                                return Err(rename_err).with_context(|| {
+                                    format!("failed to replace {}", path.display())
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err).with_context(|| format!("failed to write {}", path.display()));
+        }
+
         Ok(path)
     }
 
@@ -544,5 +597,47 @@ mod tests {
         assert_eq!(m.files, vec!["one.md", "two.md"]);
         assert!(root.is_some());
         assert_eq!(rep.summary(), "Loaded docmerge.json (2 files)");
+    }
+
+    #[test]
+    fn load_deduplicates_and_orders_formats() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(MANIFEST_FILENAME);
+        fs::write(
+            &path,
+            r#"{"bundle_name":"x","formats":["xml","md","xml","docx","md"]}"#,
+        )
+        .unwrap();
+        let loaded = Manifest::load(&path).unwrap();
+        assert_eq!(
+            loaded.formats,
+            vec![ExportFormat::Docx, ExportFormat::Md, ExportFormat::Xml]
+        );
+
+        fs::write(&path, r#"{"bundle_name":"x","formats":[]}"#).unwrap();
+        let empty = Manifest::load(&path).unwrap();
+        assert!(empty.formats.is_empty());
+    }
+
+    #[test]
+    fn atomic_save_overwrites_without_leaving_temp_files() {
+        let dir = tempdir().unwrap();
+        let mut m = Manifest::new_for_dir(dir.path());
+        m.files = vec!["a.md".into()];
+        m.save(dir.path()).unwrap();
+
+        m.bundle_name = "updated".into();
+        m.files.push("b.md".into());
+        m.save(dir.path()).unwrap();
+
+        let loaded = Manifest::load(&dir.path().join(MANIFEST_FILENAME)).unwrap();
+        assert_eq!(loaded.bundle_name, "updated");
+        assert_eq!(loaded.files, vec!["a.md", "b.md"]);
+
+        let entries: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec![MANIFEST_FILENAME]);
     }
 }

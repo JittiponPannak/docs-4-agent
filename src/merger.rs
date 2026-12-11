@@ -1,5 +1,6 @@
 //! Ordered file loader, row metadata for the UI and word/token estimator.
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -53,6 +54,19 @@ impl Default for LoadedBundle {
 
 pub fn is_markdown_ext(ext: &str) -> bool {
     matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown")
+}
+
+fn is_valid_xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
+}
+
+/// Strips characters illegal in XML 1.0 (`[\x00-\x08\x0B\x0C\x0E-\x1F\u{FFFE}\u{FFFF}]`),
+/// preserving `\t`, `\n`, and `\r`.
+pub fn sanitize_xml_text(s: &str) -> Cow<'_, str> {
+    if s.chars().all(is_valid_xml_char) {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(s.chars().filter(|&c| is_valid_xml_char(c)).collect())
 }
 
 pub fn resolve_manifest_file(project_root: &Path, relative_path: &str) -> PathBuf {
@@ -593,5 +607,17 @@ mod tests {
         assert_eq!(rows[0].size_bytes, Some(5));
         assert!(rows[1].missing);
         assert_eq!(rows[2].badge, "TEXT");
+    }
+
+    #[test]
+    fn sanitize_xml_text_strips_illegal_chars_only() {
+        let clean = "Hello\tWorld\nLine\r\n🚀";
+        assert!(matches!(sanitize_xml_text(clean), Cow::Borrowed(_)));
+        assert_eq!(sanitize_xml_text(clean).as_ref(), clean);
+
+        let dirty = "a\x00b\x07c\x08d\x0Be\x0Cf\x0Eg\x1Bh\x1Fi\u{FFFE}j\u{FFFF}k\t\n\r🚀";
+        let sanitized = sanitize_xml_text(dirty);
+        assert!(matches!(sanitized, Cow::Owned(_)));
+        assert_eq!(sanitized.as_ref(), "abcdefghijk\t\n\r🚀");
     }
 }
